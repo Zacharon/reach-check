@@ -3,8 +3,7 @@
 `CLAUDE.md` imports this file (`@AGENTS.md`). Edit only `AGENTS.md`.
 
 Read [DIRECTION.md](DIRECTION.md) for the owner's goal and
-[README.md](README.md) for what the tool does. The Workspace-level
-`AGENTS.md` two folders up also applies.
+[README.md](README.md) for what the tool does.
 
 ## Standing rules
 
