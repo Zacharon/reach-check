@@ -1,0 +1,3 @@
+# One line-ending convention everywhere, so fixtures and golden files are
+# byte-identical on Windows and Linux checkouts.
+* text=auto eol=lf

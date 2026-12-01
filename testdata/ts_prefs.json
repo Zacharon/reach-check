@@ -1,0 +1,13 @@
+{
+  "ControlURL": "https://controlplane.tailscale.com",
+  "RouteAll": false,
+  "CorpDNS": true,
+  "RunSSH": false,
+  "WantRunning": true,
+  "ShieldsUp": false,
+  "Hostname": "",
+  "NoStatefulFiltering": true,
+  "NetfilterMode": 2,
+  "OperatorUser": "",
+  "NetfilterKind": ""
+}

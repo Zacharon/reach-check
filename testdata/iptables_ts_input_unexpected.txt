@@ -1,0 +1,3 @@
+-N ts-input
+-A ts-input -p tcp -m tcp --dport 9000 -j DROP
+-A ts-input -i tailscale0 -j ACCEPT

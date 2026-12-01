@@ -1,0 +1,64 @@
+[
+  {
+    "IPProto": [6],
+    "Srcs": ["100.64.0.3/32", "fd7a:115c:a1e0::3/128"],
+    "SrcCaps": null,
+    "Dsts": [
+      {"Net": "100.64.0.1/32", "Ports": {"First": 53, "Last": 53}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 8080, "Last": 8080}},
+      {"Net": "fd7a:115c:a1e0::1/128", "Ports": {"First": 53, "Last": 53}},
+      {"Net": "fd7a:115c:a1e0::1/128", "Ports": {"First": 8080, "Last": 8080}}
+    ],
+    "Caps": []
+  },
+  {
+    "IPProto": [1],
+    "Srcs": ["100.64.0.2/32", "fd7a:115c:a1e0::2/128"],
+    "SrcCaps": null,
+    "Dsts": [
+      {"Net": "100.64.0.1/32", "Ports": {"First": 0, "Last": 65535}},
+      {"Net": "fd7a:115c:a1e0::1/128", "Ports": {"First": 0, "Last": 65535}}
+    ],
+    "Caps": []
+  },
+  {
+    "IPProto": [6],
+    "Srcs": ["100.64.0.2/32", "fd7a:115c:a1e0::2/128"],
+    "SrcCaps": null,
+    "Dsts": [
+      {"Net": "100.64.0.1/32", "Ports": {"First": 22, "Last": 22}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 631, "Last": 631}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 7000, "Last": 7000}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 3001, "Last": 3002}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 8081, "Last": 8081}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 8096, "Last": 8096}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 7200, "Last": 7200}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 7443, "Last": 7443}},
+      {"Net": "100.64.0.1/32", "Ports": {"First": 8500, "Last": 8500}},
+      {"Net": "fd7a:115c:a1e0::1/128", "Ports": {"First": 22, "Last": 22}},
+      {"Net": "fd7a:115c:a1e0::1/128", "Ports": {"First": 8096, "Last": 8096}},
+      {"Net": "fd7a:115c:a1e0::1/128", "Ports": {"First": 7443, "Last": 7443}}
+    ],
+    "Caps": []
+  },
+  {
+    "IPProto": [17],
+    "Srcs": ["100.64.0.2/32", "fd7a:115c:a1e0::2/128"],
+    "SrcCaps": null,
+    "Dsts": [
+      {"Net": "100.64.0.1/32", "Ports": {"First": 53, "Last": 53}},
+      {"Net": "fd7a:115c:a1e0::1/128", "Ports": {"First": 53, "Last": 53}}
+    ],
+    "Caps": []
+  },
+  {
+    "IPProto": [6],
+    "Srcs": ["0.0.0.0/0", "::/0"],
+    "SrcCaps": null,
+    "Dsts": [
+      {"Net": "100.64.0.1/32", "Ports": {"First": 443, "Last": 443}},
+      {"Net": "fd7a:115c:a1e0::1/128", "Ports": {"First": 443, "Last": 443}}
+    ],
+    "Caps": []
+  }
+]

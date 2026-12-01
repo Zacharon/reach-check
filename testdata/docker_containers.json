@@ -1,0 +1,57 @@
+[
+  {
+    "Names": ["/web"],
+    "State": "running",
+    "Ports": [
+      {"IP": "100.64.0.1", "PrivatePort": 7000, "PublicPort": 7000, "Type": "tcp"},
+      {"IP": "", "PrivatePort": 22, "Type": "tcp"}
+    ],
+    "HostConfig": {"NetworkMode": "web_default"}
+  },
+  {
+    "Names": ["/logs"],
+    "State": "running",
+    "Ports": [
+      {"IP": "127.0.0.1", "PrivatePort": 8080, "PublicPort": 7001, "Type": "tcp"}
+    ],
+    "HostConfig": {"NetworkMode": "logs_default"}
+  },
+  {
+    "Names": ["/everywhere"],
+    "State": "running",
+    "Ports": [
+      {"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8081, "Type": "tcp"},
+      {"IP": "::", "PrivatePort": 80, "PublicPort": 8081, "Type": "tcp"}
+    ],
+    "HostConfig": {"NetworkMode": "everywhere_default"}
+  },
+  {
+    "Names": ["/natonly"],
+    "State": "running",
+    "Ports": [
+      {"IP": "0.0.0.0", "PrivatePort": 8500, "PublicPort": 8500, "Type": "tcp"}
+    ],
+    "HostConfig": {"NetworkMode": "natonly_default"}
+  },
+  {
+    "Names": ["/dns"],
+    "State": "running",
+    "Ports": [
+      {"IP": "100.64.0.1", "PrivatePort": 53, "PublicPort": 53, "Type": "udp"},
+      {"IP": "", "PrivatePort": 5432, "Type": "tcp"}
+    ],
+    "HostConfig": {"NetworkMode": "dns_default"}
+  },
+  {
+    "Names": ["/monitor"],
+    "State": "running",
+    "Ports": [],
+    "HostConfig": {"NetworkMode": "host"}
+  },
+  {
+    "Names": ["/media"],
+    "State": "exited",
+    "Ports": [],
+    "HostConfig": {"NetworkMode": "host"}
+  }
+]

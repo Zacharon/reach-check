@@ -1,0 +1,81 @@
+{
+  "schema_version": 2,
+  "mode": "host",
+  "target": "",
+  "port": 9000,
+  "proto": "tcp",
+  "from": "100.64.0.2",
+  "host": {
+    "tailscale_ips": [
+      "100.64.0.1",
+      "fd7a:115c:a1e0::1"
+    ],
+    "dial_target": "100.64.0.1",
+    "root": true
+  },
+  "layers": [
+    {
+      "name": "listener",
+      "state": "open",
+      "summary": "A service is listening on TCP port 9000 at an address that covers this host's Tailscale address 100.64.0.1.",
+      "details": [
+        "Listening on 0.0.0.0:9000 (all IPv4 interfaces), process exampled"
+      ],
+      "fix": "",
+      "unknown_reason": "",
+      "how_to_resolve": ""
+    },
+    {
+      "name": "docker",
+      "state": "not_applicable",
+      "summary": "No running container publishes TCP port 9000.",
+      "details": [
+        "Containers using host networking, whose ports are ordinary host listeners and not Docker-published ports: monitor"
+      ],
+      "fix": "",
+      "unknown_reason": "",
+      "how_to_resolve": ""
+    },
+    {
+      "name": "ufw",
+      "state": "not_applicable",
+      "summary": "Not in the path: Tailscale's own ts-input chain accepts everything arriving on tailscale0 before ufw sees it.",
+      "details": [
+        "ufw's own rules would deny TCP port 9000 in on tailscale0 (rule `9000/tcp DENY IN Anywhere`), but those rules are never consulted for this traffic.",
+        "Read from the live ruleset: the first rule of INPUT jumps to ts-input, ahead of ufw's chains, and ts-input has `-i tailscale0 -j ACCEPT`."
+      ],
+      "fix": "",
+      "unknown_reason": "",
+      "how_to_resolve": ""
+    },
+    {
+      "name": "tailscale_filter",
+      "state": "blocked",
+      "summary": "The packet filter has no rule accepting TCP port 9000 from 100.64.0.2. Tailscale drops the connection before it reaches the host's network stack.",
+      "details": [
+        "No peer at all is allowed to reach TCP port 9000 on this node."
+      ],
+      "fix": "Tailscale admin console, Access controls (https://login.tailscale.com/admin/acls/file). Add a rule that lets the client reach this host on tcp port 9000, for example {\"action\": \"accept\", \"src\": [\"100.64.0.2\"], \"dst\": [\"100.64.0.1:9000\"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.",
+      "unknown_reason": "",
+      "how_to_resolve": ""
+    }
+  ],
+  "dial": {
+    "state": "not_run",
+    "target": "",
+    "local_addr": "",
+    "elapsed_ms": 0,
+    "summary": "No connection was attempted: that has to come from the client. From the client, run: reachcheck check <ssh-target> 9000"
+  },
+  "verdict": {
+    "result": "blocked",
+    "exit_code": 1,
+    "blocking_layer": "tailscale_filter",
+    "summary": "Blocked at the Tailscale packet filter (ACL). The packet filter has no rule accepting TCP port 9000 from 100.64.0.2. Tailscale drops the connection before it reaches the host's network stack.",
+    "fix": "Tailscale admin console, Access controls (https://login.tailscale.com/admin/acls/file). Add a rule that lets the client reach this host on tcp port 9000, for example {\"action\": \"accept\", \"src\": [\"100.64.0.2\"], \"dst\": [\"100.64.0.1:9000\"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.",
+    "unknown_layers": [],
+    "notes": [
+      "No connection was attempted: that has to come from the client. From the client, run: reachcheck check <ssh-target> 9000"
+    ]
+  }
+}

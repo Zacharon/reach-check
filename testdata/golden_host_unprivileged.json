@@ -1,0 +1,83 @@
+{
+  "schema_version": 2,
+  "mode": "host",
+  "target": "",
+  "port": 22,
+  "proto": "tcp",
+  "from": "100.64.0.2",
+  "host": {
+    "tailscale_ips": [
+      "100.64.0.1",
+      "fd7a:115c:a1e0::1"
+    ],
+    "dial_target": "100.64.0.1",
+    "root": false
+  },
+  "layers": [
+    {
+      "name": "listener",
+      "state": "open",
+      "summary": "A service is listening on TCP port 22 at an address that covers this host's Tailscale address 100.64.0.1.",
+      "details": [
+        "Listening on 0.0.0.0:22 (all IPv4 interfaces)",
+        "Listening on [::]:22 (all IPv6 interfaces)"
+      ],
+      "fix": "",
+      "unknown_reason": "",
+      "how_to_resolve": ""
+    },
+    {
+      "name": "docker",
+      "state": "not_applicable",
+      "summary": "No running container publishes TCP port 22.",
+      "details": [
+        "Containers using host networking, whose ports are ordinary host listeners and not Docker-published ports: monitor"
+      ],
+      "fix": "",
+      "unknown_reason": "",
+      "how_to_resolve": ""
+    },
+    {
+      "name": "ufw",
+      "state": "unknown",
+      "summary": "ufw's rules could not be read.",
+      "details": [
+        "Hint, not a result: Tailscale's netfilter mode is on. In that mode tailscaled normally installs a rule that accepts everything arriving on tailscale0 before ufw's chains run, which would make ufw irrelevant to Tailscale traffic. Confirming it means reading the live ruleset, which needs root."
+      ],
+      "fix": "",
+      "unknown_reason": "`ufw status` failed: ERROR: You need to be root to run this script",
+      "how_to_resolve": "Run the inspection as root on the host: sudo reachcheck host 22"
+    },
+    {
+      "name": "tailscale_filter",
+      "state": "open",
+      "summary": "The packet filter accepts TCP port 22 from 100.64.0.2.",
+      "details": [
+        "Sources the filter accepts on TCP port 22 to 100.64.0.1: 100.64.0.2"
+      ],
+      "fix": "",
+      "unknown_reason": "",
+      "how_to_resolve": ""
+    }
+  ],
+  "dial": {
+    "state": "not_run",
+    "target": "",
+    "local_addr": "",
+    "elapsed_ms": 0,
+    "summary": "No connection was attempted: that has to come from the client. From the client, run: reachcheck check <ssh-target> 22"
+  },
+  "verdict": {
+    "result": "undetermined",
+    "exit_code": 2,
+    "blocking_layer": "",
+    "summary": "Not determined: there is no answer for ufw, and no successful connection to settle it. A layer without an answer is not assumed to be open.",
+    "fix": "",
+    "unknown_layers": [
+      "ufw"
+    ],
+    "notes": [
+      "No connection was attempted: that has to come from the client. From the client, run: reachcheck check <ssh-target> 22"
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+Status: active
+Logging: off
+Default: allow (incoming), allow (outgoing), disabled (routed)
+New profiles: skip

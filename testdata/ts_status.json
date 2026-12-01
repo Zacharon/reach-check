@@ -1,0 +1,15 @@
+{
+  "Version": "1.104.7",
+  "TUN": true,
+  "BackendState": "Running",
+  "HaveNodeKey": true,
+  "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+  "Self": {
+    "HostName": "myhost",
+    "DNSName": "myhost.example.ts.net.",
+    "OS": "linux",
+    "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+    "PeerAPIURL": ["http://100.64.0.1:50001", "http://[fd7a:115c:a1e0::1]:50002"],
+    "Online": true
+  }
+}

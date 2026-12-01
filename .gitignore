@@ -1,0 +1,17 @@
+# Build output
+/dist/
+/reachcheck
+/reachcheck.exe
+*.test
+*.out
+
+# Raw captures from a real machine never belong in this repository.
+# Keep them here (ignored) or outside the tree, and scrub before using as a fixture.
+/raw/
+/captures/
+*.raw
+*.raw.*
+
+# Local environment
+.env
+.env.*

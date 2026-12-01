@@ -1,0 +1,336 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// Check mode: run on the client. It asks the host to inspect itself (by
+// running this same program there, in host mode, over ssh), then makes a real
+// connection attempt from here and compares the two.
+//
+// The comparison only means something if both halves describe the same path:
+// the report has to be the answer to the question that was asked, and the
+// connection has to go from the peer the layers were evaluated for to the
+// address they were evaluated for. Each of those is checked, and whatever
+// cannot be tied to that path is not counted.
+
+type checkConfig struct {
+	Target    string // ssh destination, as you would type it after `ssh`
+	RemoteBin string // path of reachcheck on the host
+	DialAddr  string // address to dial when the host could not be asked at all
+	Timeout   time.Duration
+}
+
+// remoteFunc runs reachcheck on the host. It returns what the host printed
+// and the exit status of the remote command, or a description of what went
+// wrong when it could not be run.
+type remoteFunc func(target, remoteBin string, args []string) (stdout []byte, exit int, problem string)
+
+// dialFunc makes the real connection attempt.
+type dialFunc func(addr string, timeout time.Duration) Dial
+
+func buildCheckReport(cfg checkConfig, q query, remote remoteFunc, dial dialFunc) Report {
+	args := []string{"host", itoa(q.Port), "--proto", q.Proto, "--iface", q.Iface, "--json"}
+	if q.From.IsValid() {
+		args = append(args, "--from", q.From.String())
+	}
+
+	r := Report{
+		SchemaVersion: SchemaVersion,
+		Mode:          "check",
+		Target:        cfg.Target,
+		Port:          q.Port,
+		Proto:         q.Proto,
+		Host:          HostInfo{TailscaleIPs: []string{}},
+	}
+	if q.From.IsValid() {
+		r.From = q.From.String()
+	}
+
+	stdout, exit, problem := remote(cfg.Target, cfg.RemoteBin, args)
+	state := hostUnreachable
+	var host Report
+	if problem == "" {
+		state = hostAnswered
+		if host, problem = parseHostReport(stdout, exit, q); problem != "" {
+			state = hostRejected
+		}
+	}
+	if state == hostAnswered {
+		r.Layers = host.Layers
+		r.Host = host.Host
+	} else {
+		// Nothing on the host could be read. Every layer is unknown; none is
+		// assumed to be open.
+		resolve := fmt.Sprintf("Check that `ssh %s` works without a prompt and that the same build of reachcheck is on the host at %s (copy the Linux build there, or pass --remote-bin).", cfg.Target, cfg.RemoteBin)
+		for _, name := range layerOrder {
+			r.Layers = append(r.Layers, unknownLayer(name, "Not inspected: the host could not be asked.", problem, resolve))
+		}
+	}
+
+	r.Dial = attempt(cfg, q, state, r.Host.DialTarget, dial)
+	r.Verdict = decide(r.Layers, r.Dial)
+	if r.Verdict.Result == ResultDisagreement {
+		withholdFixes(r.Layers)
+	}
+	return r
+}
+
+// What became of asking the host.
+const (
+	hostAnswered    = iota // it printed a report that answers the question
+	hostUnreachable        // it could not be asked at all (ssh failed, no reachcheck there)
+	hostRejected           // it printed something, and that was not a usable report
+)
+
+// withholdFixes removes the fix from every blocked layer. It is used when the
+// real connection contradicts the layers: a fix for a layer that may not be
+// what blocks is how people get sent after the wrong thing.
+func withholdFixes(layers []Layer) {
+	for i := range layers {
+		if layers[i].State == StateBlocked && layers[i].Fix != "" {
+			layers[i].Fix = ""
+			layers[i].Details = append(layers[i].Details, "Fix withheld: the real connection contradicts this layer, so it has not been shown to be what blocks.")
+		}
+	}
+}
+
+// tailscaleULA is the IPv6 range Tailscale assigns addresses from.
+var tailscaleULA = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
+func isTailscaleAddr(a netip.Addr) bool { return cgnat.Contains(a) || tailscaleULA.Contains(a) }
+
+// parseHostReport validates what the host printed against the question that
+// was asked. Anything unexpected is a problem, never a silently accepted layer.
+func parseHostReport(stdout []byte, exit int, q query) (Report, string) {
+	var host Report
+	if err := json.Unmarshal(bytes.TrimSpace(stdout), &host); err != nil {
+		return host, "the host's reachcheck did not print a report: " + firstLine(string(stdout))
+	}
+	if host.SchemaVersion != SchemaVersion {
+		return host, fmt.Sprintf("the host's reachcheck speaks report schema %d and this one speaks %d: install the same build on both", host.SchemaVersion, SchemaVersion)
+	}
+
+	// The report must answer the question that was asked.
+	wantFrom := ""
+	if q.From.IsValid() {
+		wantFrom = q.From.String()
+	}
+	if host.Mode != "host" || host.Port != q.Port || host.Proto != q.Proto || host.From != wantFrom {
+		return host, fmt.Sprintf("the host answered a different question (mode %q, %s port %d, peer %q) from the one asked (%s port %d, peer %q)",
+			host.Mode, host.Proto, host.Port, host.From, q.Proto, q.Port, wantFrom)
+	}
+	// The exit status must be the one the report states. A mismatch means the
+	// output did not come from a reachcheck run that ended normally.
+	if host.Verdict.ExitCode != exit {
+		return host, fmt.Sprintf("the remote command exited %d but its report says exit code %d", exit, host.Verdict.ExitCode)
+	}
+	if host.Dial.State != DialNotRun {
+		return host, fmt.Sprintf("the host's report claims a connection attempt (%q), which host mode never makes", host.Dial.State)
+	}
+
+	if len(host.Layers) != len(layerOrder) {
+		return host, fmt.Sprintf("the host's report has %d layers, expected %d", len(host.Layers), len(layerOrder))
+	}
+	for i, l := range host.Layers {
+		if l.Name != layerOrder[i] {
+			return host, fmt.Sprintf("the host's report has layer %q where %q was expected", l.Name, layerOrder[i])
+		}
+		// A fix belongs to a blocked layer and to nothing else. One on any other
+		// layer would be printed as advice nobody worked out.
+		switch {
+		case (l.State == StateOpen || l.State == StateNotApplicable) && l.Fix == "":
+		case l.State == StateBlocked && l.Fix != "":
+		case l.State == StateUnknown && l.Fix == "" && l.Reason != "" && l.Resolve != "":
+		default:
+			return host, fmt.Sprintf("the host's report has an unrecognised or incomplete answer (state %q) for layer %s", l.State, l.Name)
+		}
+		if l.Summary == "" {
+			return host, fmt.Sprintf("the host's report gives no summary for layer %s", l.Name)
+		}
+		if l.Details == nil {
+			host.Layers[i].Details = []string{}
+		}
+	}
+
+	// The verdict must be the one these layers give. It is worked out again
+	// here, so a report cannot carry a conclusion its own layers do not support.
+	if want := decide(host.Layers, host.Dial); host.Verdict.Result != want.Result || host.Verdict.ExitCode != want.ExitCode {
+		return host, fmt.Sprintf("the host's report concludes %q (exit %d), but its layers give %q (exit %d)",
+			host.Verdict.Result, host.Verdict.ExitCode, want.Result, want.ExitCode)
+	}
+
+	// The address to dial must be one of the host's own Tailscale addresses,
+	// in the family of the question.
+	if host.Host.TailscaleIPs == nil {
+		host.Host.TailscaleIPs = []string{}
+	}
+	inFamily := ""
+	for _, s := range host.Host.TailscaleIPs {
+		addr, err := netip.ParseAddr(s)
+		if err != nil || !isTailscaleAddr(addr) {
+			return host, fmt.Sprintf("the host's report lists %q among its Tailscale addresses, which is not a Tailscale address", s)
+		}
+		if inFamily == "" && addr.Is6() == q.wantV6() {
+			inFamily = s
+		}
+	}
+	t := host.Host.DialTarget
+	if t == "" && inFamily != "" {
+		return host, fmt.Sprintf("the host's report lists the Tailscale address %s but names no address to connect to", inFamily)
+	}
+	if t != "" {
+		addr, err := netip.ParseAddr(t)
+		listed := false
+		for _, s := range host.Host.TailscaleIPs {
+			listed = listed || s == t
+		}
+		if err != nil || !listed || !isTailscaleAddr(addr) || addr.Is6() != q.wantV6() {
+			return host, fmt.Sprintf("the host's report names %q as the address to connect to, which is not one of its Tailscale addresses in the family asked about", t)
+		}
+	}
+	return host, ""
+}
+
+// attempt makes the real connection, or says exactly why it did not.
+//
+// The address is the one the layers were evaluated for: the host's own
+// Tailscale address, as the host reported it. --dial is used only when the
+// host could not be asked at all, where there are no layer answers for the
+// connection to contradict. A host that answered with something unusable is a
+// different case: its answer was thrown away, and nothing ties the --dial
+// address to the machine that gave it, so no connection is made on its behalf.
+//
+// A successful connection counts only when it left this machine from the peer
+// the layers were evaluated for. With no such peer (this machine's Tailscale
+// address was not detected and --from was not given) it cannot be tied to the
+// layers either, and is not counted.
+func attempt(cfg checkConfig, q query, state int, hostTarget string, dial dialFunc) Dial {
+	if q.Proto == "udp" {
+		return Dial{State: DialNotRun, Summary: "No connection was attempted: UDP has no handshake, so an attempt proves nothing either way."}
+	}
+	hostAsked := state == hostAnswered
+	addr, note := hostTarget, ""
+	switch {
+	case state == hostRejected:
+		return Dial{State: DialNotRun, Summary: "No connection was attempted: the host answered, but its answer could not be used (see the layers), so there is no address the layers describe. --dial is used only when the host could not be reached at all."}
+	case hostAsked && addr == "":
+		return Dial{State: DialNotRun, Summary: "No connection was attempted: the host could not report its Tailscale address, so there is no address the layers describe."}
+	case hostAsked && cfg.DialAddr != "" && !sameAddr(cfg.DialAddr, addr):
+		note = fmt.Sprintf(" (--dial %s was ignored: the host reported %s as its Tailscale address, and that is what the layers were evaluated for.)", cfg.DialAddr, addr)
+	case !hostAsked && cfg.DialAddr == "":
+		return Dial{State: DialNotRun, Summary: "No connection was attempted: the host's Tailscale address is not known. Pass --dial <address>."}
+	case !hostAsked:
+		addr = cfg.DialAddr
+		note = " (This is the address given with --dial. The host did not confirm it.)"
+	}
+
+	d := dial(net.JoinHostPort(addr, itoa(q.Port)), cfg.Timeout)
+	d.Summary += note
+	// A connection that left this machine from some other address than the
+	// peer the layers were evaluated for went by a different path. It is
+	// reported, and not counted as evidence about these layers.
+	switch {
+	case d.State != DialConnected:
+	case !q.From.IsValid():
+		d.State = DialMismatch
+		d.Summary = fmt.Sprintf("A connection to %s succeeded from %s, but this machine's Tailscale address was not detected, so the layers were not evaluated for any one peer and the connection cannot be tied to them. It is not counted. Pass --from <this machine's Tailscale IP>.", d.Target, orUnknown(d.LocalAddr))
+	case d.LocalAddr != q.From.String():
+		d.State = DialMismatch
+		d.Summary = fmt.Sprintf("A connection to %s succeeded, but it left this machine from %s while the layers were evaluated for the peer %s. It went by a different path, so it is not counted.", d.Target, orUnknown(d.LocalAddr), q.From)
+	}
+	return d
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "an unknown address"
+	}
+	return s
+}
+
+// sshRemote runs reachcheck on the host through the system's ssh client.
+// BatchMode means ssh fails instead of prompting for anything, and
+// UpdateHostKeys=no keeps ssh from rewriting the known-hosts file.
+func sshRemote(target, remoteBin string, args []string) ([]byte, int, string) {
+	quoted := []string{shellQuote(remoteBin)}
+	for _, a := range args {
+		quoted = append(quoted, shellQuote(a))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh", sshArgs(target, strings.Join(quoted, " "))...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+
+	exit := 0
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exitErr) && exitErr.ExitCode() >= 0:
+		exit = exitErr.ExitCode()
+	default:
+		return nil, 0, "ssh could not be run or did not finish: " + err.Error()
+	}
+	return interpretRemote(stdout.Bytes(), stderr.String(), exit)
+}
+
+// sshArgs is the ssh command line. "--" ends ssh's own options, so a target
+// that starts with a dash is not read as one.
+func sshArgs(target, remoteCmd string) []string {
+	return []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "UpdateHostKeys=no", "--", target, remoteCmd}
+}
+
+// interpretRemote decides whether a finished ssh command produced a report.
+//
+// Host mode always exits 1, 2 or 3 after printing a report: it makes no
+// connection, so it never exits 0. Any other exit status (255 is ssh's own
+// failure, 127 "command not found", 64 a usage error) means there is no
+// report to trust, whatever is on stdout.
+func interpretRemote(stdout []byte, stderr string, exit int) ([]byte, int, string) {
+	switch exit {
+	case ExitBlocked, ExitUndetermined, ExitDisagreement:
+		if len(bytes.TrimSpace(stdout)) == 0 {
+			return nil, exit, "the host's reachcheck printed nothing"
+		}
+		return stdout, exit, ""
+	}
+	msg := firstLine(stderr)
+	if msg == "" {
+		msg = firstLine(string(stdout))
+	}
+	if msg == "" {
+		msg = "no output"
+	}
+	return nil, exit, fmt.Sprintf("running reachcheck on the host over ssh failed (exit %d): %s", exit, msg)
+}
+
+// shellQuote quotes one word for the remote POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func sameAddr(a, b string) bool {
+	x, errX := parseAddr(a)
+	y, errY := parseAddr(b)
+	return errX == nil && errY == nil && x == y
+}
+
+// parseAddr reads an IP address given on the command line.
+func parseAddr(s string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("%q is not an IP address", s)
+	}
+	return a.Unmap(), nil
+}
