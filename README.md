@@ -11,6 +11,46 @@ it.
 
 The tool is read-only. It changes no firewall rule, ACL, container or service.
 
+## Install
+
+Download a binary from the [releases page](https://github.com/Zacharon/reach-check/releases):
+Linux amd64 and arm64, macOS arm64, and Windows amd64. Each release has a `SHA256SUMS` file;
+check your download against it, for example with
+`sha256sum --check --ignore-missing SHA256SUMS`. Rename the file to `reachcheck` (or
+`reachcheck.exe`) to match the commands below.
+
+Or build it with Go 1.27.4 or newer:
+
+```sh
+go install github.com/Zacharon/reach-check@latest
+```
+
+This works from v1.0.1 on. v1.0.0 declared a module path that `go install` cannot fetch. Go
+names the installed binary after the repository, so it arrives as `reach-check`; rename it to
+`reachcheck` if you want the commands below to match. You need the binary on two machines;
+[Run it](#run-it) covers the host copy.
+
+## What the output looks like
+
+This is `reachcheck host 9000` rendered from the synthetic test fixtures in `testdata/`, not from
+a real machine, with the detail lines under each layer cut for length. A full run against a real
+host, addresses replaced, is under [Example](#example).
+
+```text
+reachcheck: TCP port 9000 on this host (100.64.0.1), asked for peer 100.64.0.2
+
+  1. Listener           OPEN     A service is listening on TCP port 9000 at an address that covers this host's Tailscale address 100.64.0.1.
+  2. Docker publishing  N/A      No running container publishes TCP port 9000.
+  3. ufw                UNKNOWN  ufw's rules could not be read.
+  4. Tailscale filter   BLOCKED  The packet filter has no rule accepting TCP port 9000 from 100.64.0.2. Tailscale drops the connection before it reaches the host's network stack.
+  5. Real connection    NOT RUN  No connection was attempted: that has to come from the client. From the client, run: reachcheck check <ssh-target> 9000
+
+VERDICT: BLOCKED
+  Blocked at the Tailscale packet filter (ACL). The packet filter has no rule accepting TCP port 9000 from 100.64.0.2. Tailscale drops the connection before it reaches the host's network stack.
+  Fix: Tailscale admin console, Access controls (https://login.tailscale.com/admin/acls/file). Add a rule that lets the client reach this host on tcp port 9000, ...
+  (exit code 1)
+```
+
 ## Who wrote this
 
 An AI model (Claude, from Anthropic) wrote the code, the tests and this README
@@ -339,15 +379,6 @@ feed them hand-written fixtures.
   run on Windows only.
 - **The fix for "nothing is listening" is generic.** The tool cannot know
   which service should own a port. It lists stopped containers as a hint.
-
-## How this differs from `network-policy-check`
-
-The same host also has `network-policy-check`, a separate Python tool that
-checks a declared list: that named ports are bound to the expected addresses
-and that named URLs return the expected HTTP status. It tells you whether the
-host matches its declaration. `reachcheck` starts from one port that fails and
-works out which layer stops it, including Docker publishing, ufw and the
-Tailscale filter, which the other tool does not look at.
 
 ## Development
 
