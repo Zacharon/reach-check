@@ -85,6 +85,9 @@ be Linux; the client can be any of them. Rename the file to `reachcheck` (or
 
 To check a download, get `SHA256SUMS` from the same release, keep the file's
 original name, and run `sha256sum --check --ignore-missing SHA256SUMS`.
+From v1.0.2 on, GitHub builds the files, and
+`gh attestation verify <file> --repo Zacharon/reach-check` proves that a file
+came from this repository.
 
 With Go 1.27.4 or newer:
 

@@ -1,0 +1,37 @@
+name: release
+# A pushed tag such as v1.0.2 builds that version's files into a draft release,
+# which the owner reads and publishes. Started by hand, it builds and releases
+# nothing.
+on:
+  push: {tags: ["v*"]}
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: write, id-token: write, attestations: write}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: go vet ./...
+      - run: go test ./...
+      # The same command that builds the binary the real-host job tests.
+      - run: |
+          for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+            os=${target%/*}; arch=${target#*/}; ext=
+            if [ "$os" = windows ]; then ext=.exe; fi
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -o "dist/reachcheck-$os-$arch$ext" .
+          done
+          cd dist && sha256sum reachcheck-* | tee SHA256SUMS
+      - name: The binary prints the version in the tag
+        if: github.ref_type == 'tag'
+        run: dist/reachcheck-linux-amd64 version | grep -F "reachcheck ${GITHUB_REF_NAME#v} "
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.ref_type == 'tag'
+        with: {subject-checksums: dist/SHA256SUMS}
+      - if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        env: {GH_TOKEN: "${{ github.token }}"}
