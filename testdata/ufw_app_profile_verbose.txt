@@ -1,0 +1,15 @@
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), deny (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22/tcp (OpenSSH)           ALLOW IN    Anywhere                  
+80,443/tcp (Nginx Full)    ALLOW IN    Anywhere                   # web
+192.0.2.10 7200/tcp (My App 1.0) ALLOW IN    Anywhere                  
+8096/tcp (Media-Server) on tailscale0 ALLOW IN    Anywhere                  
+22/tcp (OpenSSH (v6))      ALLOW IN    Anywhere (v6)             
+80,443/tcp (Nginx Full (v6)) ALLOW IN    Anywhere (v6)              # web
+8096/tcp (Media-Server (v6)) on tailscale0 ALLOW IN    Anywhere (v6)             
+

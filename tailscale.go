@@ -17,7 +17,7 @@ import (
 //
 //	/localapi/v0/status?peers=false          BackendState, Self.TailscaleIPs
 //	/localapi/v0/prefs                       ShieldsUp, NetfilterMode
-//	/localapi/v0/debug-packet-filter-matches the filter the node is enforcing
+//	/localapi/v0/debug?action=current-netmap PacketFilter, the filter the node is enforcing
 //
 // The filter is a list of matches. A packet is accepted when one match has its
 // protocol, a source prefix containing its source, and a destination whose
@@ -27,8 +27,9 @@ import (
 //	 "Dsts":[{"Net":"100.64.0.1/32","Ports":{"First":8096,"Last":8096}}],"Caps":[]}
 //
 // The same list is what `tailscale debug netmap` prints under "PacketFilter".
-// Tailscale documents both as debug interfaces, so their shape may change with
-// a Tailscale release; when it does not parse, the layer is unknown.
+// readFilter in host.go says how older releases are asked. Tailscale documents
+// all of these as debug interfaces, so their shape may change with a Tailscale
+// release; when it does not parse, the layer is unknown.
 
 // apiResult is one LocalAPI response.
 type apiResult struct {
@@ -86,8 +87,20 @@ func (st tsStatus) ownsPort(addr netip.Addr, port int) bool {
 // Pointers, so that a field missing from the response is told apart from a
 // false or zero value. A missing field makes the layer unknown.
 type tsPrefs struct {
+	ControlURL    string // empty means Tailscale's own control server
 	ShieldsUp     *bool
 	NetfilterMode *int // 0 off, 1 no-divert, 2 on
+}
+
+// policyPlace says where the access policy that governs this node is edited. A
+// node that another control server runs (headscale, for example) is not governed
+// by the policy in Tailscale's admin console.
+func (p tsPrefs) policyPlace() string {
+	switch p.ControlURL {
+	case "", "https://controlplane.tailscale.com", "https://login.tailscale.com":
+		return "Tailscale admin console, Access controls (" + aclConsole + ")"
+	}
+	return "The access policy on this tailnet's control server, " + p.ControlURL + " (with headscale: edit the policy file and reload headscale)"
 }
 
 type tsMatch struct {
@@ -159,6 +172,13 @@ func tsSelf(in tsInput) []netip.Addr {
 		}
 	}
 	return ips
+}
+
+// tsRunning reports whether tailscaled says it is connected to the tailnet. It
+// is false when that could not be read.
+func tsRunning(in tsInput) bool {
+	var st tsStatus
+	return in.Status.problem() == "" && json.Unmarshal(in.Status.Body, &st) == nil && st.BackendState == "Running"
 }
 
 // tsNetfilterMode returns Tailscale's netfilter mode, and whether it is known.
@@ -253,8 +273,10 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	var sources []netip.Prefix
 	byCapability := false
 	for _, m := range matches {
-		// Tailscale's rule: an empty protocol list means TCP, UDP and ICMP.
-		if len(m.IPProto) > 0 && !containsInt(m.IPProto, protoNum) {
+		// An entry whose protocol list is empty matches nothing. A policy rule
+		// that names no protocol does not arrive here as an empty list:
+		// tailscaled has written out the protocols it stands for by then.
+		if !containsInt(m.IPProto, protoNum) {
 			continue
 		}
 		hits := false
@@ -288,8 +310,8 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	}
 
 	fix := func(src string) string {
-		return fmt.Sprintf("Tailscale admin console, Access controls (%s). Add a rule that lets the client reach this host on %s port %d, for example {\"action\": \"accept\", \"src\": [\"%s\"], \"dst\": [\"%s:%d\"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.",
-			aclConsole, q.Proto, q.Port, src, target, q.Port)
+		return fmt.Sprintf("%s. Add a rule that lets the client reach this host on %s port %d, for example {\"action\": \"accept\", \"src\": [\"%s\"], \"dst\": [\"%s:%d\"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.",
+			prefs.policyPlace(), q.Proto, q.Port, src, target, q.Port)
 	}
 	// A port with no rule in the list is blocked, with one known exception:
 	// tailscaled's own PeerAPI port, which the list does not govern.
@@ -301,7 +323,7 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 			"Only a real connection answers this: from the client, run reachcheck check <ssh-target> "+itoa(q.Port))
 	}
 	capReason := "a rule admits peers to this port by node capability rather than by address, which this tool cannot evaluate"
-	capHelp := "Review the policy in the Tailscale admin console: " + aclConsole
+	capHelp := "Review the policy. " + prefs.policyPlace()
 
 	if q.From.IsValid() {
 		for _, pfx := range sources {

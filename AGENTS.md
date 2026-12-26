@@ -24,6 +24,8 @@ Read [DIRECTION.md](DIRECTION.md) for the owner's goal and
    documentation addresses (`100.64.0.x`, `192.0.2.x`, `fd7a:115c:a1e0::x`).
    Raw captures stay outside the repository or in the ignored `raw/` folder.
    Before finishing any change, search the tracked tree for the real values.
+   One exception: output of the `real-host` job in CI. That machine exists for
+   one run, and its tailnet addresses come from a control server inside the job.
 5. **No push or release without the owner.** Commit locally.
    Creating a remote, pushing, tagging a release or making the repository
    public are the owner's decisions.
@@ -39,6 +41,9 @@ Read [DIRECTION.md](DIRECTION.md) for the owner's goal and
   (`~/reachcheck/`).
 - Do not use `sudo`, do not ask for a password and do not work around its
   absence. Without root the ufw layer is unknown, and the tool says so.
+- `e2e/` is the opposite: it rewrites the firewall, Docker and Tailscale setup of
+  the machine it runs on. It is for GitHub-hosted runners only and refuses to
+  start anywhere else. Leave that check in place.
 
 ## Engineering notes
 
@@ -47,6 +52,10 @@ Read [DIRECTION.md](DIRECTION.md) for the owner's goal and
 - The Go version is pinned in `mise.toml`. `mise install` provides it.
 - Before every commit: `go vet ./...` and `go test ./...`, plus
   `GOOS=linux GOARCH=amd64 go vet ./...` because the host build is Linux.
+- `e2e/scenarios.sh` checks the tool against a real host in CI. Write an expected
+  answer there from what the script set up, not from what the tool prints. It
+  also compares the README's transcript with the real output, so a change of
+  wording means updating both.
 - `collectHost` in `host.go` is the only code that inspects the host. On the
   client, `sshRemote` runs ssh and `dialTCP` opens one connection. Keep the
   layer logic pure so fixtures can test it.

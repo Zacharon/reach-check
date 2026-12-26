@@ -36,7 +36,7 @@ Flags for both:
   --json             print the report as JSON (stable shape, see README)
 
 Flags for check:
-  --remote-bin PATH  where reachcheck is on the host (default reachcheck/reachcheck, relative to the ssh user's home)
+  --remote-bin PATH  where reachcheck is on the host (default ~/reachcheck/reachcheck if it is there, else the PATH)
   --dial ADDR        address to connect to, used only when the host could not be asked at all
   --timeout DUR      connection timeout (default 5s)
 
@@ -170,7 +170,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	var o options
 	o.register(fs)
 	cfg := checkConfig{}
-	fs.StringVar(&cfg.RemoteBin, "remote-bin", "reachcheck/reachcheck", "")
+	fs.StringVar(&cfg.RemoteBin, "remote-bin", "", "")
 	fs.StringVar(&cfg.DialAddr, "dial", "", "")
 	fs.DurationVar(&cfg.Timeout, "timeout", 5*time.Second, "")
 	pos, err := parseArgs(fs, args)

@@ -25,7 +25,7 @@ import (
 
 type checkConfig struct {
 	Target    string // ssh destination, as you would type it after `ssh`
-	RemoteBin string // path of reachcheck on the host
+	RemoteBin string // path of reachcheck on the host; "" means look in the usual places
 	DialAddr  string // address to dial when the host could not be asked at all
 	Timeout   time.Duration
 }
@@ -71,7 +71,11 @@ func buildCheckReport(cfg checkConfig, q query, remote remoteFunc, dial dialFunc
 	} else {
 		// Nothing on the host could be read. Every layer is unknown; none is
 		// assumed to be open.
-		resolve := fmt.Sprintf("Check that `ssh %s` works without a prompt and that the same build of reachcheck is on the host at %s (copy the Linux build there, or pass --remote-bin).", cfg.Target, cfg.RemoteBin)
+		where := cfg.RemoteBin
+		if where == "" {
+			where = "~/" + remoteFolder + " or on the PATH"
+		}
+		resolve := fmt.Sprintf("Check that `ssh %s` works without a prompt and that the same build of reachcheck is on the host at %s (copy the Linux build there, or pass --remote-bin).", cfg.Target, where)
 		for _, name := range layerOrder {
 			r.Layers = append(r.Layers, unknownLayer(name, "Not inspected: the host could not be asked.", problem, resolve))
 		}
@@ -262,13 +266,9 @@ func orUnknown(s string) string {
 // BatchMode means ssh fails instead of prompting for anything, and
 // UpdateHostKeys=no keeps ssh from rewriting the known-hosts file.
 func sshRemote(target, remoteBin string, args []string) ([]byte, int, string) {
-	quoted := []string{shellQuote(remoteBin)}
-	for _, a := range args {
-		quoted = append(quoted, shellQuote(a))
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", sshArgs(target, strings.Join(quoted, " "))...)
+	cmd := exec.CommandContext(ctx, "ssh", sshArgs(target, remoteCommand(remoteBin, args))...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -283,6 +283,24 @@ func sshRemote(target, remoteBin string, args []string) ([]byte, int, string) {
 		return nil, 0, "ssh could not be run or did not finish: " + err.Error()
 	}
 	return interpretRemote(stdout.Bytes(), stderr.String(), exit)
+}
+
+// remoteFolder is the copy of reachcheck, relative to the ssh user's home, that
+// is preferred over one on the PATH.
+const remoteFolder = "reachcheck/reachcheck"
+
+// remoteCommand is the command line for the host's shell. Without --remote-bin
+// it runs the copy in the ssh user's home, or else the one on the PATH.
+func remoteCommand(remoteBin string, args []string) string {
+	words := []string{remoteBin}
+	if remoteBin == "" {
+		words = []string{"sh", "-c", `b=` + remoteFolder + `; [ -x "$b" ] || b=reachcheck; exec "$b" "$@"`, "sh"}
+	}
+	quoted := make([]string, 0, len(words)+len(args))
+	for _, w := range append(words, args...) {
+		quoted = append(quoted, shellQuote(w))
+	}
+	return strings.Join(quoted, " ")
 }
 
 // sshArgs is the ssh command line. "--" ends ssh's own options, so a target
