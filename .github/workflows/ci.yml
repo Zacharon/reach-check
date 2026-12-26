@@ -19,3 +19,18 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: go build -o reachcheck.out .
+
+  # A real host, not fixtures: ufw, Docker and a two-node tailnet on the runner
+  # itself, questioned with the binary a release would hold. See e2e/.
+  real-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: shellcheck -x -P SCRIPTDIR e2e/*.sh
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/reachcheck-linux-amd64 .
+      - run: e2e/setup.sh
+      - run: e2e/scenarios.sh

@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// The ufw and iptables fixtures follow the documented output formats. They are
-// not modelled on a capture from a real machine; see testdata/README.md.
+// Where the ufw and iptables fixtures come from is in testdata/README.md.
 
 func TestParseUfwStatus(t *testing.T) {
 	st, err := parseUfwStatus(fixture(t, "ufw_active.txt"))
@@ -190,6 +189,7 @@ func TestTsAcceptsFirst(t *testing.T) {
 		bypass, sure bool
 	}{
 		{"Tailscale's chain first", cmdResult{Out: fixture(t, "iptables_input_ts_first.txt")}, tsChain, true, true},
+		{"Tailscale's chain first, in the order 1.106 writes it", cmdResult{Out: fixture(t, "iptables_input_ts_first.txt")}, cmdResult{Out: fixture(t, "iptables_ts_input_1.106.txt")}, true, true},
 		// ufw's chains ahead of Tailscale's: what they do to the packet first is
 		// not worked out, so nothing is certified either way.
 		{"ufw's chains first", cmdResult{Out: fixture(t, "iptables_input_ufw_first.txt")}, tsChain, false, false},
