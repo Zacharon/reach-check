@@ -201,7 +201,7 @@ func TestRealHostFilterIsTheOneBeingEnforced(t *testing.T) {
 			defer srv.Close()
 
 			in := tsGood(t)
-			in.Matches, in.Quarantined = readFilter(sock)
+			in.readFilter(sock)
 			wantState(t, evalFilter(in, ask(22), hostV4), c.port22)
 			wantState(t, evalFilter(in, ask(9000), hostV4), c.port9000)
 		})

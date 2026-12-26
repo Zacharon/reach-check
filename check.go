@@ -136,7 +136,7 @@ func parseHostReport(stdout []byte, exit int, q query) (Report, string) {
 		if theirs == "" {
 			theirs = "older than 1.0.2"
 		}
-		return host, fmt.Sprintf("the host's reachcheck is %s and this one is %s: install the same build on both", theirs, version)
+		return host, fmt.Sprintf("the host's reachcheck is %s and this one is %s: install the same build on both (an old copy in ~/reachcheck hides a newer one on the PATH)", theirs, version)
 	}
 
 	// The report must answer the question that was asked.
@@ -261,13 +261,15 @@ func attempt(cfg checkConfig, q query, state int, hostTarget string, dial dialFu
 	// reported, and not counted as evidence about these layers.
 	switch {
 	case d.State == DialRefused || d.State == DialTimeout:
-		if d.LocalAddr != "" && (!q.From.IsValid() || d.LocalAddr != q.From.String()) {
+		// There is no connection to read the source from, so this is the address
+		// the system says it would use.
+		switch {
+		case !q.From.IsValid():
 			d.State = DialError
-			if q.From.IsValid() {
-				d.Summary += fmt.Sprintf(" It left this machine from %s, while the layers were evaluated for the peer %s, so it says nothing about that peer and is not counted.", d.LocalAddr, q.From)
-			} else {
-				d.Summary += fmt.Sprintf(" It left this machine from %s, which is not a Tailscale address this tool detected, so it is not counted. Is Tailscale running on this machine? If it is, pass --from <this machine's Tailscale IP>.", d.LocalAddr)
-			}
+			d.Summary += " This machine's Tailscale address was not detected, so the layers were not evaluated for any one peer and this is not counted. Is Tailscale running on this machine? If it is, pass --from <this machine's Tailscale IP>."
+		case d.LocalAddr != q.From.String():
+			d.State = DialError
+			d.Summary += fmt.Sprintf(" This machine reaches that address from %s, while the layers were evaluated for the peer %s, so this says nothing about that peer and is not counted.", orUnknown(d.LocalAddr), q.From)
 		}
 	case d.State != DialConnected:
 	case !q.From.IsValid():
@@ -305,7 +307,7 @@ func sshRemote(target, remoteBin string, args []string) ([]byte, int, string) {
 	case errors.As(err, &exitErr) && exitErr.ExitCode() >= 0:
 		exit = exitErr.ExitCode()
 	default:
-		return nil, 0, "ssh could not be run or did not finish: " + err.Error()
+		return printedReport(stdout.Bytes()), 0, "ssh could not be run or did not finish: " + err.Error()
 	}
 	return interpretRemote(stdout.Bytes(), stderr.String(), exit)
 }
@@ -352,8 +354,8 @@ func interpretRemote(stdout []byte, stderr string, exit int) ([]byte, int, strin
 		}
 		return stdout, exit, ""
 	}
-	if bytes.HasPrefix(bytes.TrimSpace(stdout), []byte("{")) {
-		return stdout, exit, fmt.Sprintf("the host printed a report, but the command that printed it exited %d, which reachcheck never does after a report", exit)
+	if out := printedReport(stdout); out != nil {
+		return out, exit, fmt.Sprintf("the host printed a report, but the command that printed it exited %d, which reachcheck never does after a report", exit)
 	}
 	msg := firstLine(stderr)
 	if msg == "" {
@@ -363,6 +365,16 @@ func interpretRemote(stdout []byte, stderr string, exit int) ([]byte, int, strin
 		msg = "no output"
 	}
 	return nil, exit, fmt.Sprintf("running reachcheck on the host over ssh failed (exit %d): %s", exit, msg)
+}
+
+// printedReport returns stdout when there is a report in it, whole or in part,
+// with or without other text around it, and nil otherwise. A host that printed
+// one was asked and did answer, whatever went wrong after that.
+func printedReport(stdout []byte) []byte {
+	if bytes.Contains(stdout, []byte(`"schema_version"`)) || bytes.Contains(stdout, []byte("VERDICT:")) {
+		return stdout
+	}
+	return nil
 }
 
 // shellQuote quotes one word for the remote POSIX shell.

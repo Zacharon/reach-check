@@ -218,7 +218,7 @@ present, lists are never `null`, and unused strings are `""`.
   "dial": {
     "state": "connected",       // connected | refused | timeout | error | mismatch | not_run
     "target": "100.64.0.1:8080",
-    "local_addr": "100.64.0.2", // source address of the attempt, when known
+    "local_addr": "100.64.0.2", // its source address; after a failure, the one the system would use
     "elapsed_ms": 5,
     "summary": "one sentence"
   },
@@ -270,8 +270,8 @@ stops an IPv6 peer. So for an IPv6 peer layer 3 goes by ufw's own rules, and is
 `unknown` when they do not allow the port.
 
 When a container publishes the port somewhere else only (on loopback, say) and
-nothing else serves it, the Docker layer is `blocked`. Layer 3 is still
-`not_applicable`, but for a different reason, which it states: nothing serves
+nothing else serves it, the Docker layer is `blocked`. For an IPv4 peer layer 3 is
+still `not_applicable`, but for a different reason, which it states: nothing serves
 the port on the Tailscale address for ufw to decide about, and once the mapping
 is fixed Docker's NAT carries the traffic past ufw. If the host's sockets could
 not be read, the tool cannot tell whether something else serves the port, and
@@ -332,7 +332,7 @@ run on the CI host and what came back, and a summary of the rest.
 | Docker: userland proxy off | yes | no | yes |
 | ufw: `unknown` without root, with the reason and the sudo command | yes | yes | yes |
 | ufw: denied by default policy, denied by a rule, allowed by a rule, `LIMIT`, application profile | yes | no | yes |
-| ufw: a rule for a source address, a rule for `tailscale+` | yes | no | yes |
+| ufw: a rule for a source address, for `tailscale+`, or for a profile with the word ALLOW in its name | yes | no | yes |
 | ufw: allowed by default policy; rules for a destination address, a port range or a port list | **no** | no | yes |
 | ufw: an IPv6 peer, denied by its address or in front of Docker's proxy, is never called open | yes | no | yes |
 | ufw: bypassed by Tailscale's chain, bypassed by Docker | yes | no | yes |
@@ -347,9 +347,9 @@ run on the CI host and what came back, and a summary of the rest.
 | Every verdict, with its exit code | yes | yes | yes |
 | Verdict `disagreement`: every layer open, connection fails | yes | no | yes |
 | Verdict `disagreement`: a layer blocks, connection succeeds | **no** | once, see above | yes |
-| IPv6 peer; UDP (layers only) | one case each | one case each | yes |
+| IPv6 peer; UDP (layers only) | a few cases each | one case each | yes |
 | The host cannot be asked: ssh fails, or there is no `reachcheck` on it | yes | yes | yes |
-| A host report is rejected, and `--dial` is not used then: it answers a different question, comes with the wrong exit status, or is from another version | yes | no | yes |
+| A host report is rejected, and `--dial` is not used then: it answers a different question, comes with the wrong exit status, or says it is from another version | yes | no | yes |
 | A host report that is inconsistent with itself is rejected | **no** | no | yes |
 | An attempt from another address than the peer asked about is not counted, whether it connects or fails | yes | no | yes |
 | With no peer named, no connection is counted | **no** | no | yes |
@@ -384,7 +384,8 @@ host.
   are reported as `unknown`. Tailscale SSH taking over port 22 is not modelled.
 - **Two things overrule that filter.** A device shared in from another tailnet is
   quarantined: it cannot start a connection, and the layer says `blocked`. This is
-  read from the same netmap, so not on Tailscale before 1.98. When tailscaled
+  read from the same netmap, so not on Tailscale before 1.98; there an answer of
+  `open` says so. When tailscaled
   warns that it rejected the filter over tailnet lock, the layer is `unknown`.
   Both come from Tailscale's source and have been tested with fixtures only.
 - **One address family per run:** IPv4 unless `--from` is an IPv6 address.

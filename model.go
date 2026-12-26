@@ -58,7 +58,7 @@ const (
 type Dial struct {
 	State     string `json:"state"`
 	Target    string `json:"target"`     // address:port that was dialed, or ""
-	LocalAddr string `json:"local_addr"` // source address of the attempt, or "" when none was made or it is not known
+	LocalAddr string `json:"local_addr"` // source address of the connection, or after a failure the one the system would use; "" when not known
 	ElapsedMS int64  `json:"elapsed_ms"`
 	Summary   string `json:"summary"`
 }

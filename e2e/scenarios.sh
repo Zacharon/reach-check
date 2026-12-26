@@ -141,7 +141,7 @@ show() { # TITLE COMMAND...
   echo "|---|---|---|---|---|"
 } >>"$summary"
 
-for port in 8080 8081 8082 8084 8085 8087 8088 8090 8091 8092 8093 9000; do
+for port in 8080 8081 8082 8084 8085 8087 8088 8090 8091 8092 8093 8094 9000; do
   [ -z "$(ss -Hltun "sport = :$port")" ] || { echo "port $port is already in use on this runner" >&2; exit 1; }
 done
 
@@ -220,7 +220,7 @@ check root 9000 "the rule is taken out of the ACL again" \
 run sudo tailscale set --shields-up
 check root 8080 "Tailscale's shields-up is on" \
   "blocked 1 tailscale_filter" "open n/a n/a blocked" timeout
-run bash -c "$(fix 'sudo tailscale set .*')"
+run bash -c "$(fix 'sudo tailscale set [^ ]+')"
 check root 8080 "after the printed fix: shields-up is off" \
   "reachable 0 -" "open n/a n/a open" connected
 
@@ -248,13 +248,13 @@ printf '#!/bin/sh\nexec reachcheck host 22 --from %s --json\n' "$LAPTOP_IP" | su
 sudo chmod 755 /usr/local/bin/wrong-question
 check root 8080 "the host answers a different question: thrown away, --dial is not used" \
   "undetermined 2 -" "unknown unknown unknown unknown" not_run --remote-bin wrong-question --dial "$HOST_IP"
-printf '#!/bin/sh\nreachcheck "$@"\nexit 0\n' | sudo tee /usr/local/bin/wrong-exit >/dev/null
+printf '#!/bin/sh\necho Welcome to myhost\nreachcheck "$@"\nexit 0\n' | sudo tee /usr/local/bin/wrong-exit >/dev/null
 printf '#!/bin/bash\nset -o pipefail\nreachcheck "$@" | sed "s/\\"version\\": .*/\\"version\\": \\"1.0.1\\"/"\n' | sudo tee /usr/local/bin/older-version >/dev/null
 sudo chmod 755 /usr/local/bin/wrong-exit /usr/local/bin/older-version
-check root 9000 "the host reports a block, but the command exits 0: thrown away, --dial is not used" \
+check root 9000 "the host reports a block, but behind a banner and with exit 0: thrown away, --dial is not used" \
   "undetermined 2 -" "unknown unknown unknown unknown" not_run --remote-bin wrong-exit --dial "$HOST_IP"
-check root 8080 "the host runs an older reachcheck: thrown away" \
-  "undetermined 2 -" "unknown unknown unknown unknown" not_run --remote-bin older-version
+check root 8080 "the report says it is from an older reachcheck: thrown away, --dial is not used" \
+  "undetermined 2 -" "unknown unknown unknown unknown" not_run --remote-bin older-version --dial "$HOST_IP"
 check root 8080 "no reachcheck on the host, address given with --dial" \
   "reachable 0 -" "unknown unknown unknown unknown" connected --remote-bin no-such-program --dial "$HOST_IP"
 check nobody 8080 "the ssh login is refused" \
@@ -324,6 +324,12 @@ serve 8093 0.0.0.0
 run sudo ufw deny in on tailscale+ to any port 8093 proto tcp
 run sudo ufw allow 8093/tcp
 check root 8093 "a ufw deny rule on tailscale+, every interface whose name starts that way" \
+  "blocked 1 ufw" "open n/a blocked open" timeout
+serve 8094 0.0.0.0
+printf '[Office ALLOW List]\ntitle=Office\ndescription=Office\nports=8094/tcp\n' | sudo tee /etc/ufw/applications.d/office >/dev/null
+run sudo ufw deny 'Office ALLOW List'
+run sudo ufw allow 8094/tcp
+check root 8094 "a ufw deny rule for a profile with the word ALLOW in its name" \
   "blocked 1 ufw" "open n/a blocked open" timeout
 run sudo ufw deny from "$LAPTOP_IP6" to any port 8090 proto tcp
 run sudo ufw allow 8090/tcp

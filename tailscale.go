@@ -59,6 +59,8 @@ type tsInput struct {
 	// node, whatever the filter says. A device shared in from another tailnet
 	// is one.
 	Quarantined []netip.Prefix
+	// Set when this Tailscale release does not say which peers those are.
+	QuarantineUnread bool
 }
 
 type tsStatus struct {
@@ -261,7 +263,7 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	if *prefs.ShieldsUp {
 		l.State = StateBlocked
 		l.Summary = "Tailscale shields-up is on: this node refuses every incoming connection, whatever the ACL says."
-		l.Fix = "Turn shields-up off: sudo tailscale set --shields-up=false"
+		l.Fix = "Turn shields-up off: sudo tailscale set --shields-up=false (this lets in everything the ACL allows, on every port)"
 		return l
 	}
 
@@ -346,20 +348,26 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	capReason := "a rule admits peers to this port by node capability rather than by address, which this tool cannot evaluate"
 	capHelp := "Review the policy. " + prefs.policyPlace()
 
+	accepted := func(summary string) Layer {
+		l.State, l.Summary = StateOpen, summary
+		if in.QuarantineUnread {
+			l.Details = append(l.Details, "Not read: which peers Tailscale quarantines. Releases before 1.98 do not say it here. A quarantined peer cannot start a connection, whatever the filter accepts.")
+		}
+		return l
+	}
+
 	if q.From.IsValid() {
 		for _, pfx := range in.Quarantined {
 			if pfx.Contains(q.From) {
 				l.State = StateBlocked
 				l.Summary = fmt.Sprintf("Tailscale quarantines %s: that device may answer connections from this tailnet but not start one, whatever the ACL says.", q.From)
-				l.Fix = "No ACL rule changes this. Tailscale quarantines a device that was shared into this tailnet from another one. Share this host with that device's owner as well (admin console, Machines, Share), or connect from this side instead: https://tailscale.com/kb/1084/sharing"
+				l.Fix = "No ACL rule changes this. If that device was shared into this tailnet from another one, share this host with its owner as well (admin console, Machines, Share): https://tailscale.com/kb/1084/sharing. Otherwise connect from this side."
 				return l
 			}
 		}
 		for _, pfx := range sources {
 			if pfx.Contains(q.From) {
-				l.State = StateOpen
-				l.Summary = fmt.Sprintf("The packet filter accepts %s from %s.", q.label(), q.From)
-				return l
+				return accepted(fmt.Sprintf("The packet filter accepts %s from %s.", q.label(), q.From))
 			}
 		}
 		if peerAPI {
@@ -383,9 +391,13 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 		everyone = everyone || pfx.Bits() == 0
 	}
 	switch {
+	case everyone && len(in.Quarantined) > 0:
+		return unknownLayer(LayerFilter,
+			fmt.Sprintf("The packet filter accepts %s from every peer, but Tailscale quarantines some peers, and those cannot start a connection whatever the filter says.", q.label()),
+			"no peer was named, and the answer is not the same for all of them",
+			"Name the peer: --from <the client's Tailscale IP>")
 	case everyone:
-		l.State = StateOpen
-		l.Summary = fmt.Sprintf("The packet filter accepts %s from every peer.", q.label())
+		return accepted(fmt.Sprintf("The packet filter accepts %s from every peer.", q.label()))
 	case peerAPI:
 		return peerAPIUnknown()
 	case len(sources) == 0 && !byCapability:

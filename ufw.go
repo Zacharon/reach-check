@@ -71,8 +71,10 @@ var (
 	ufwDefault  = regexp.MustCompile(`^Default:\s+(\w+)\s+\(incoming\)`)
 	ufwPortSpec = regexp.MustCompile(`^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp))?$`)
 	// The name of an application profile, which `ufw status verbose` prints
-	// after the ports the profile stands for: "22/tcp (OpenSSH)".
-	ufwAppName = regexp.MustCompile(`(\d(?:/(?:tcp|udp))?) \([A-Za-z0-9][\w .+-]*\)`)
+	// after the ports the profile stands for: "22/tcp (OpenSSH)", and for IPv6
+	// "22/tcp (OpenSSH (v6))". \x00 stands for "(v6)", see dropAppNames.
+	ufwAppName = regexp.MustCompile(`(\d(?:/(?:tcp|udp))?) \([A-Za-z0-9][\w .+-]*?( \x00)?\)`)
+	ufwAction  = regexp.MustCompile(`\b(?:ALLOW|DENY|REJECT|LIMIT)\b`)
 )
 
 // parseUfwStatus reads `ufw status verbose`:
@@ -130,9 +132,11 @@ func parseUfwRule(line string) ufwRule {
 		line = line[:i]
 	}
 	line = strings.NewReplacer("(log-all)", "", "(log)", "").Replace(line)
+	line = dropAppNames(line)
 
+	// With two words that could be the action, which one is it? Not guessed.
 	m := ufwRuleLine.FindStringSubmatch(strings.TrimSpace(line))
-	if m == nil {
+	if m == nil || len(ufwAction.FindAllString(line, -1)) != 1 {
 		r.Unparsed = true
 		r.Dir = "in" // not known to be anything else, so it stays in play
 		return r
@@ -157,6 +161,14 @@ func parseUfwRule(line string) ufwRule {
 	return r
 }
 
+// dropAppNames takes the names of application profiles out of a rule line and
+// leaves their ports. A profile can be called "Office ALLOW List", so this comes
+// before anything looks for the action.
+func dropAppNames(line string) string {
+	line = strings.ReplaceAll(line, "(v6)", "\x00")
+	return strings.ReplaceAll(ufwAppName.ReplaceAllString(line, "$1$2"), "\x00", "(v6)")
+}
+
 type ufwSide struct {
 	addr  netip.Prefix // invalid means "Anywhere"
 	ports []portRange
@@ -167,14 +179,14 @@ type ufwSide struct {
 
 // parseUfwSide reads one To or From column: "Anywhere", "8096/tcp",
 // "8000:8010/tcp", "80,443/tcp", "192.0.2.10", "192.0.2.0/24 22/tcp", each
-// optionally followed by an application profile's name, "(v6)" and "on <iface>".
+// optionally followed by "(v6)" and "on <iface>".
 func parseUfwSide(s string) (ufwSide, bool) {
 	var side ufwSide
 	if strings.Contains(s, "(v6)") {
 		side.v6 = true
 		s = strings.ReplaceAll(s, "(v6)", "")
 	}
-	f := strings.Fields(ufwAppName.ReplaceAllString(s, "$1"))
+	f := strings.Fields(s)
 	if n := len(f); n >= 3 && f[n-2] == "on" {
 		side.iface = f[n-1]
 		f = f[:n-2]
@@ -582,7 +594,7 @@ func evalUfw(in ufwInput, q query, target netip.Addr, dockerPublishes bool, netf
 		}
 		rule := fmt.Sprintf("allow in on %s %sto any port %d proto %s", q.Iface, from, q.Port, q.Proto)
 		if d.ByRule {
-			l.Fix = "An earlier deny rule wins over a later allow, so put the allow first: sudo ufw insert 1 " + rule + " (" + scope + "). Or remove the deny: sudo ufw status numbered, then sudo ufw delete <number>."
+			l.Fix = "An earlier deny rule wins over a later allow, so put the allow first: sudo ufw insert 1 " + rule + " (" + scope + ")."
 		} else {
 			l.Fix = "sudo ufw " + rule + " (" + scope + ")"
 		}

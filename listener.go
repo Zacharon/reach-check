@@ -309,7 +309,7 @@ func evalListener(ssOut string, ssErr error, q query, target netip.Addr, docker 
 	case allLoopback:
 		l.State = StateBlocked
 		l.Summary = fmt.Sprintf("%s is listening on loopback only, so nothing outside this machine can connect to it.", q.label())
-		l.Fix = fmt.Sprintf("Make the service listen on %s instead of loopback. That is the bind or listen address in the service's own configuration; restart it afterwards.", bindAdvice(target, q.wantV6()))
+		l.Fix = fmt.Sprintf("Make the service listen on %s instead of loopback. That is the bind or listen address in the service's own configuration; restart it afterwards. %s", bindAdvice(target), bindWarning(q.wantV6()))
 		if docker.State == StateBlocked {
 			l.Summary += " The socket belongs to Docker's port publishing (see the Docker layer)."
 			l.Fix = docker.Fix
@@ -333,7 +333,7 @@ func evalListener(ssOut string, ssErr error, q query, target netip.Addr, docker 
 	default:
 		l.State = StateBlocked
 		l.Summary = fmt.Sprintf("%s is listening, but not on this host's Tailscale address %s.", q.label(), target)
-		l.Fix = fmt.Sprintf("Make the service listen on %s as well. That is the bind or listen address in the service's own configuration; restart it afterwards.", bindAdvice(target, q.wantV6()))
+		l.Fix = fmt.Sprintf("Make the service listen on %s as well. That is the bind or listen address in the service's own configuration; restart it afterwards. %s", bindAdvice(target), bindWarning(q.wantV6()))
 		if otherFamily {
 			l.Summary += " It is listening for the other IP family only."
 			l.Fix += " Or connect to this host's Tailscale address in the family it does listen on."
@@ -356,17 +356,21 @@ func otherIface(binds []bind, target netip.Addr, q query) string {
 	return ""
 }
 
-// bindAdvice names the addresses a service should listen on, in the family
-// being checked.
-func bindAdvice(target netip.Addr, v6 bool) string {
+// bindAdvice names the address a service should listen on.
+func bindAdvice(target netip.Addr) string {
+	if target.IsValid() {
+		return "this host's Tailscale address " + target.String()
+	}
+	return "this host's Tailscale address"
+}
+
+// bindWarning says what the usual shortcut would do as well.
+func bindWarning(v6 bool) string {
 	every := "0.0.0.0"
 	if v6 {
 		every = "[::]"
 	}
-	if target.IsValid() {
-		return fmt.Sprintf("this host's Tailscale address %s (Tailscale only) or on %s (every interface)", target, every)
-	}
-	return fmt.Sprintf("this host's Tailscale address (Tailscale only) or on %s (every interface)", every)
+	return "(" + every + " would open it on every address this host has, a public one included.)"
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

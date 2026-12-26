@@ -61,7 +61,7 @@ func collectHost(q query) hostInputs {
 
 	in.TS.Status = unixGet(tsSock, localAPI+"status?peers=false")
 	in.TS.Prefs = unixGet(tsSock, localAPI+"prefs")
-	in.TS.Matches, in.TS.Quarantined = readFilter(tsSock)
+	in.TS.readFilter(tsSock)
 
 	in.Ufw.Status = runCmd("ufw", "status", "verbose")
 	// The netfilter ruleset only matters, and is only read, when ufw is active.
@@ -170,15 +170,17 @@ func runCmd(name string, args ...string) cmdResult {
 // Since Tailscale 1.100 a changed ACL updates the filter without updating what
 // that endpoint returns, which can stay the filter from before the change.
 // Releases that do not know current-netmap (before 1.98) do not have that gap.
-// Which peers those releases quarantine is not read.
-func readFilter(sock string) (apiResult, []netip.Prefix) {
+// Nor do they say here which peers they quarantine.
+func (in *tsInput) readFilter(sock string) {
 	// Tailscale's debug requests are all POSTs. This one only reads.
 	r := unixDo(http.MethodPost, sock, localAPI+"debug?action=current-netmap")
 	if r.Err == nil && r.Code == http.StatusBadRequest && bytes.Contains(r.Body, []byte("unknown action")) {
-		return unixGet(sock, localAPI+"debug-packet-filter-matches"), nil
+		in.Matches, in.QuarantineUnread = unixGet(sock, localAPI+"debug-packet-filter-matches"), true
+		return
 	}
+	in.Matches = r
 	if r.problem() != "" {
-		return r, nil
+		return
 	}
 	var netmap struct {
 		PacketFilter json.RawMessage
@@ -188,19 +190,19 @@ func readFilter(sock string) (apiResult, []netip.Prefix) {
 		}
 	}
 	if err := json.Unmarshal(r.Body, &netmap); err != nil {
-		return apiResult{Err: fmt.Errorf("unexpected netmap: %w", err)}, nil
+		in.Matches = apiResult{Err: fmt.Errorf("unexpected netmap: %w", err)}
+		return
 	}
 	if netmap.PacketFilter == nil {
-		return apiResult{Err: errors.New("the netmap has no PacketFilter field")}, nil
+		in.Matches = apiResult{Err: errors.New("the netmap has no PacketFilter field")}
+		return
 	}
-	var quarantined []netip.Prefix
+	in.Matches.Body = netmap.PacketFilter
 	for _, p := range netmap.Peers {
 		if p.IsJailed {
-			quarantined = append(quarantined, p.Addresses...)
+			in.Quarantined = append(in.Quarantined, p.Addresses...)
 		}
 	}
-	r.Body = netmap.PacketFilter
-	return r, quarantined
 }
 
 // unixGet performs one HTTP GET over a Unix socket.

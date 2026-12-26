@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -167,9 +169,125 @@ func TestThirdReviewReadsQuarantinedPeers(t *testing.T) {
 	go srv.Serve(ln)
 	defer srv.Close()
 
-	_, quarantined := readFilter(sock)
-	if len(quarantined) != 2 || quarantined[0] != netip.PrefixFrom(clientV4, 32) || quarantined[1] != netip.PrefixFrom(clientV6, 128) {
-		t.Errorf("quarantined = %v", quarantined)
+	var in tsInput
+	in.readFilter(sock)
+	if got := in.Quarantined; len(got) != 2 || got[0] != netip.PrefixFrom(clientV4, 32) || got[1] != netip.PrefixFrom(clientV6, 128) || in.QuarantineUnread {
+		t.Errorf("quarantined = %v, unread = %v", got, in.QuarantineUnread)
+	}
+}
+
+// Tailscale before 1.98 is asked another way, which says nothing about
+// quarantine. An answer of open has to say so.
+func TestThirdReviewSaysWhenQuarantineWasNotRead(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skipf("Unix sockets are not available here: %v", err)
+	}
+	old := fixture(t, "ts_matches.json")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("action") != "" {
+			http.Error(w, `unknown action "current-netmap"`, http.StatusBadRequest)
+			return
+		}
+		io.WriteString(w, old)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	in := tsGood(t)
+	in.readFilter(sock)
+	l := evalFilter(in, ask(22), hostV4)
+	wantState(t, l, StateOpen)
+	wantContains(t, strings.Join(l.Details, "\n"), "Not read: which peers Tailscale quarantines")
+	l = evalFilter(in, ask(9000), hostV4)
+	wantState(t, l, StateBlocked)
+	if strings.Contains(strings.Join(l.Details, "\n"), "quarantines") {
+		t.Error("a blocked port gets a remark that cannot change the answer")
+	}
+}
+
+// Asked about no peer in particular, "every peer" left out the quarantined ones.
+func TestThirdReviewEveryPeerMeansEveryPeer(t *testing.T) {
+	q := ask(443) // the fixture accepts it from 0.0.0.0/0
+	q.From = netip.Addr{}
+	in := tsGood(t)
+	wantState(t, evalFilter(in, q, hostV4), StateOpen)
+	in.Quarantined = []netip.Prefix{netip.PrefixFrom(clientV4, 32)}
+	l := evalFilter(in, q, hostV4)
+	wantState(t, l, StateUnknown)
+	wantContains(t, l.Resolve, "--from")
+}
+
+// A report that came with a login banner in front, cut short, or as text was not
+// recognised as an answer, and --dial was used.
+func TestThirdReviewAnyReportIsAnAnswer(t *testing.T) {
+	golden := fixture(t, "golden_host_acl_blocked.json")
+	cfg := testCfg
+	cfg.DialAddr = "100.64.0.9"
+	for name, out := range map[string]string{
+		"a banner in front": "Welcome to myhost\n" + golden,
+		"cut short":         golden[:200],
+		"as text":           "reachcheck: TCP port 9000 on this host\n\nVERDICT: BLOCKED\n",
+	} {
+		for _, exit := range []int{0, ExitBlocked, 255} {
+			answers := func(string, string, []string) ([]byte, int, string) { return interpretRemote([]byte(out), "", exit) }
+			r := buildCheckReport(cfg, ask(9000), answers, neverDial(t))
+			if r.Dial.State != DialNotRun || r.Verdict.Result != ResultUndetermined {
+				t.Errorf("%s, exit %d: dial %q, verdict %q", name, exit, r.Dial.State, r.Verdict.Result)
+			}
+		}
+	}
+}
+
+// The same when ssh itself comes to a bad end after the report has arrived.
+func TestThirdReviewReportFromAnSSHThatDied(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in for ssh is a shell script")
+	}
+	report, err := filepath.Abs(filepath.Join("testdata", "golden_host_acl_blocked.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\ncat '"+report+"'\nkill -9 $$\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	out, _, problem := sshRemote("myhost", "", []string{"host", "9000"})
+	if problem == "" || len(out) == 0 {
+		t.Fatalf("problem %q, %d bytes of output", problem, len(out))
+	}
+	cfg := testCfg
+	cfg.DialAddr = "100.64.0.9"
+	wantVerdict(t, buildCheckReport(cfg, ask(9000), sshRemote, neverDial(t)), ResultUndetermined)
+}
+
+// A profile may be called "Office ALLOW List". The word in its name was taken for
+// the action, and the rule, a deny, was passed over.
+func TestThirdReviewProfileNameWithAnActionInIt(t *testing.T) {
+	in := ufwSays(t, "deny", "8080/tcp (Office ALLOW List)   DENY IN     Anywhere\n8080/tcp                       ALLOW IN    Anywhere")
+	l := evalUfw(in, ask(8080), hostV4, false, 0, true)
+	wantState(t, l, StateBlocked)
+	wantContains(t, l.Summary, "Office ALLOW List")
+
+	for line, want := range map[string]ufwRule{
+		"8080/tcp (Office ALLOW List) DENY IN Anywhere":                {Action: "deny"},
+		"8080/tcp (Office ALLOW List (v6)) DENY IN Anywhere (v6)":      {Action: "deny", V6: true},
+		"8080/tcp (v6) ALLOW IN Anywhere (v6)":                         {Action: "allow", V6: true},
+		"8080/tcp (My App) on tailscale0 LIMIT IN 100.64.0.0/10":       {Action: "limit", Iface: "tailscale0"},
+		"192.0.2.10 8080/tcp (REJECT all) ALLOW IN Anywhere (log-all)": {Action: "allow"},
+	} {
+		r := parseUfwRule(line)
+		if r.Unparsed || r.Action != want.Action || r.V6 != want.V6 || r.Iface != want.Iface || !inRanges(r.Ports, 8080) {
+			t.Errorf("%q was read as %+v", line, r)
+		}
+	}
+	// Two words that could be the action, and no telling which one is.
+	for _, line := range []string{"8080/tcp (Office; ALLOW) DENY IN Anywhere", "8080/tcp on ALLOW DENY IN Anywhere"} {
+		if r := parseUfwRule(line); !r.Unparsed || r.Action != "" {
+			t.Errorf("%q was read as %+v", line, r)
+		}
 	}
 }
 
@@ -205,6 +323,16 @@ func TestThirdReviewFailureFromAnotherAddressIsNotCounted(t *testing.T) {
 		}
 		wantContains(t, r.Dial.Summary, "Is Tailscale running on this machine?")
 	}
+}
+
+// An attempt that failed from an address nobody could name was counted.
+func TestThirdReviewFailureFromAnUnknownAddressIsNotCounted(t *testing.T) {
+	root := asRoot(t, "ufw_active.txt", "iptables_input_ts_first.txt")
+	r := buildCheckReport(testCfg, ask(22), hostSays(t, root, nil), dialSays(DialTimeout, "", nil))
+	if r.Dial.State != DialError {
+		t.Errorf("dial state = %q", r.Dial.State)
+	}
+	wantVerdict(t, r, ResultOpenUnconfirmed)
 }
 
 // The source of a failed attempt is worked out, since there is no connection to

@@ -207,7 +207,7 @@ func evalDocker(in dockerInput, q query, target netip.Addr, hostSocketCovers boo
 		if target.IsValid() {
 			tsAddr = target.String()
 		}
-		l.Fix = fmt.Sprintf("In the Compose file of container %s, change the port mapping %s to %s (Tailscale only) or %s (every interface), then run `docker compose up -d` in that stack's directory.",
+		l.Fix = fmt.Sprintf("In the Compose file of container %s, change the port mapping %s to %s, then run `docker compose up -d` in that stack's directory. (%s would publish it on every address this host has, a public one included.)",
 			first.container,
 			composeMapping(first.ip, q, first.privatePort),
 			composeMapping(tsAddr, q, first.privatePort),
