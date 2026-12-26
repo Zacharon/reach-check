@@ -38,9 +38,10 @@ type cmdResult struct {
 
 // ufwInput is everything read for the ufw layer.
 type ufwInput struct {
-	Status   cmdResult // ufw status verbose
-	IptInput cmdResult // iptables -S INPUT
-	IptTS    cmdResult // iptables -S ts-input
+	Status    cmdResult // ufw status verbose
+	IptInput  cmdResult // iptables -S INPUT
+	IptTS     cmdResult // iptables -S ts-input
+	TSStopped bool      // Tailscale was not known to be running when the chains were read
 }
 
 type portRange struct{ First, Last int }
@@ -523,6 +524,12 @@ func evalUfw(in ufwInput, q query, target netip.Addr, dockerPublishes bool, netf
 	if !q.wantV6() {
 		bypass, verified, why = tsAcceptsFirst(in.IptInput, in.IptTS, q.Iface)
 	}
+	if verified && !bypass && in.TSStopped && (!netfilterKnown || netfilterMode == netfilterOn) {
+		// Tailscale takes its chains out of the ruleset when it stops. That they
+		// are missing now does not mean ufw will see the traffic once it runs.
+		verified, why = false, "Tailscale does not report that it is running, and it removes its chains when it stops"
+		ruleset = "Get Tailscale running first (see the Tailscale filter layer), then run this again."
+	}
 	switch {
 	case bypass:
 		l.State = StateNotApplicable
@@ -535,7 +542,11 @@ func evalUfw(in ufwInput, q query, target netip.Addr, dockerPublishes bool, netf
 			resolve += ". If the rule depends on the source, name the peer with --from <the client's Tailscale IP>"
 		}
 		l = unknownLayer(LayerUfw, said+".", d.Why, resolve)
-		l.Details = append(l.Details, "Tailscale's chain does not take this traffic first: "+why+".")
+		if verified {
+			l.Details = append(l.Details, "Tailscale's chain does not take this traffic first: "+why+".")
+		} else {
+			l.Details = append(l.Details, "Whether Tailscale's chain takes this traffic first could not be checked either: "+why+".")
+		}
 
 	case !verified:
 		l = unknownLayer(LayerUfw,

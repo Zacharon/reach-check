@@ -94,6 +94,7 @@ func buildHostReport(in hostInputs, q query) Report {
 	}
 	dockerPublishes := docker.State == StateOpen || docker.State == StateBlocked
 	listener := evalListener(in.SS.Out, cmdError(in.SS), q, target, docker, stoppedContainers(in.Docker))
+	in.Ufw.TSStopped = !tsRunning(in.TS)
 	ufw := evalUfw(in.Ufw, q, target, dockerPublishes, mode, modeKnown)
 	if docker.State == StateBlocked {
 		// The bypass is a fact about a publication that reaches the address.

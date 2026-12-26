@@ -162,6 +162,13 @@ func tsSelf(in tsInput) []netip.Addr {
 	return ips
 }
 
+// tsRunning reports whether tailscaled says it is connected to the tailnet. It
+// is false when that could not be read.
+func tsRunning(in tsInput) bool {
+	var st tsStatus
+	return in.Status.problem() == "" && json.Unmarshal(in.Status.Body, &st) == nil && st.BackendState == "Running"
+}
+
 // tsNetfilterMode returns Tailscale's netfilter mode, and whether it is known.
 func tsNetfilterMode(in tsInput) (int, bool) {
 	if in.Prefs.problem() != "" {

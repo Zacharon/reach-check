@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,6 +64,49 @@ func TestRealHostUfwApplicationProfile(t *testing.T) {
 			t.Errorf("%q was read as %+v", line, r)
 		}
 	}
+}
+
+// Tailscale takes its chains out of the ruleset when it stops. On a host where
+// it was stopped, ufw was therefore named as the blocker, with a ufw rule as the
+// fix, when what had to be done was to start Tailscale.
+func TestRealHostUfwIsNotBlamedWhileTailscaleIsStopped(t *testing.T) {
+	stopped := ok(`{"BackendState":"Stopped","Self":{"TailscaleIPs":["100.64.0.1"]}}`)
+	in := asRoot(t, "ufw_active.txt", "iptables_input_no_ts.txt")
+	in.TS.Status = stopped
+	r := buildHostReport(in, ask(9000))
+	ufw := layerNamed(t, r, LayerUfw)
+	wantState(t, ufw, StateUnknown)
+	wantContains(t, ufw.Reason, "Tailscale does not report that it is running")
+	wantVerdict(t, r, ResultBlocked)
+	if r.Verdict.BlockingLayer != LayerFilter {
+		t.Errorf("blocked at %q, want the Tailscale layer", r.Verdict.BlockingLayer)
+	}
+	wantContains(t, r.Verdict.Fix, "sudo tailscale up")
+
+	// tailscaled does not answer at all: neither layer is known.
+	in = asRoot(t, "ufw_active.txt", "iptables_input_no_ts.txt")
+	down := apiResult{Err: errExit1}
+	in.TS = tsInput{Status: down, Prefs: down, Matches: down}
+	r = buildHostReport(in, ask(9000))
+	wantState(t, layerNamed(t, r, LayerUfw), StateUnknown)
+	wantVerdict(t, r, ResultUndetermined)
+
+	// With a rule that cannot be evaluated on top, the order of the chains is
+	// still not stated as a fact.
+	in = asRoot(t, "ufw_app_profile.txt", "iptables_input_no_ts.txt")
+	in.TS.Status = stopped
+	ufw = layerNamed(t, buildHostReport(in, ask(4000)), LayerUfw)
+	wantState(t, ufw, StateUnknown)
+	if details := strings.Join(ufw.Details, "\n"); strings.Contains(details, "does not take this traffic first") {
+		t.Errorf("an order that was not checked is stated as a fact: %s", details)
+	}
+
+	// Told to leave netfilter alone, Tailscale will not put a chain ahead of
+	// ufw's when it starts either, so there ufw does block.
+	in = asRoot(t, "ufw_active.txt", "iptables_input_no_ts.txt")
+	in.TS.Status = stopped
+	in.TS.Prefs = ok(`{"ShieldsUp":false,"NetfilterMode":0}`)
+	wantState(t, layerNamed(t, buildHostReport(in, ask(9000)), LayerUfw), StateBlocked)
 }
 
 // After an ACL change, Tailscale 1.100 and later enforce the new filter while
