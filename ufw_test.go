@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// The ufw and iptables fixtures follow the documented output formats. They are
-// not modelled on a capture from a real machine; see testdata/README.md.
+// Where the ufw and iptables fixtures come from is in testdata/README.md.
 
 func TestParseUfwStatus(t *testing.T) {
 	st, err := parseUfwStatus(fixture(t, "ufw_active.txt"))
@@ -190,6 +189,7 @@ func TestTsAcceptsFirst(t *testing.T) {
 		bypass, sure bool
 	}{
 		{"Tailscale's chain first", cmdResult{Out: fixture(t, "iptables_input_ts_first.txt")}, tsChain, true, true},
+		{"Tailscale's chain first, in the order 1.106 writes it", cmdResult{Out: fixture(t, "iptables_input_ts_first.txt")}, cmdResult{Out: fixture(t, "iptables_ts_input_1.106.txt")}, true, true},
 		// ufw's chains ahead of Tailscale's: what they do to the packet first is
 		// not worked out, so nothing is certified either way.
 		{"ufw's chains first", cmdResult{Out: fixture(t, "iptables_input_ufw_first.txt")}, tsChain, false, false},
@@ -289,14 +289,12 @@ func TestUfwFixes(t *testing.T) {
 	// Blocked by the default policy: a plain allow is enough.
 	l := evalUfw(in, ask(4000), hostV4, false, 0, false)
 	wantState(t, l, StateBlocked)
-	if l.Fix != "sudo ufw allow in on tailscale0 to any port 4000 proto tcp" {
-		t.Errorf("fix = %q", l.Fix)
-	}
+	wantContains(t, l.Fix, "sudo ufw allow in on tailscale0 from 100.64.0.2 to 100.64.0.1 port 4000 proto tcp")
 
 	// Blocked by an explicit deny: the allow has to go in front of it.
 	l = evalUfw(in, ask(9000), hostV4, false, 0, false)
 	wantState(t, l, StateBlocked)
-	wantContains(t, l.Fix, "sudo ufw insert 1 allow in on tailscale0 to any port 9000 proto tcp")
+	wantContains(t, l.Fix, "sudo ufw insert 1 allow in on tailscale0 from 100.64.0.2 to 100.64.0.1 port 9000 proto tcp")
 }
 
 func TestUfwUnprivilegedHint(t *testing.T) {

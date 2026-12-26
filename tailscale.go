@@ -15,9 +15,10 @@ import (
 //
 // Source: tailscaled's LocalAPI on its Unix socket. Three reads:
 //
-//	/localapi/v0/status?peers=false          BackendState, Self.TailscaleIPs
+//	/localapi/v0/status?peers=false          BackendState, Self.TailscaleIPs, Health
 //	/localapi/v0/prefs                       ShieldsUp, NetfilterMode
-//	/localapi/v0/debug-packet-filter-matches the filter the node is enforcing
+//	/localapi/v0/debug?action=current-netmap PacketFilter, the filter the node is enforcing,
+//	                                         and which peers are quarantined
 //
 // The filter is a list of matches. A packet is accepted when one match has its
 // protocol, a source prefix containing its source, and a destination whose
@@ -27,8 +28,9 @@ import (
 //	 "Dsts":[{"Net":"100.64.0.1/32","Ports":{"First":8096,"Last":8096}}],"Caps":[]}
 //
 // The same list is what `tailscale debug netmap` prints under "PacketFilter".
-// Tailscale documents both as debug interfaces, so their shape may change with
-// a Tailscale release; when it does not parse, the layer is unknown.
+// readFilter in host.go says how older releases are asked. Tailscale documents
+// all of these as debug interfaces, so their shape may change with a Tailscale
+// release; when it does not parse, the layer is unknown.
 
 // apiResult is one LocalAPI response.
 type apiResult struct {
@@ -53,10 +55,17 @@ type tsInput struct {
 	Status  apiResult
 	Prefs   apiResult
 	Matches apiResult
+	// Addresses of the peers Tailscale does not let start a connection to this
+	// node, whatever the filter says. A device shared in from another tailnet
+	// is one.
+	Quarantined []netip.Prefix
+	// Set when this Tailscale release does not say which peers those are.
+	QuarantineUnread bool
 }
 
 type tsStatus struct {
 	BackendState string
+	Health       []string // warnings, as `tailscale status` prints them
 	Self         struct {
 		TailscaleIPs []string
 		PeerAPIURL   []string // tailscaled's own peer-to-peer service, e.g. "http://100.64.0.1:50001"
@@ -86,8 +95,20 @@ func (st tsStatus) ownsPort(addr netip.Addr, port int) bool {
 // Pointers, so that a field missing from the response is told apart from a
 // false or zero value. A missing field makes the layer unknown.
 type tsPrefs struct {
+	ControlURL    string // empty means Tailscale's own control server
 	ShieldsUp     *bool
 	NetfilterMode *int // 0 off, 1 no-divert, 2 on
+}
+
+// policyPlace says where the access policy that governs this node is edited. A
+// node that another control server runs (headscale, for example) is not governed
+// by the policy in Tailscale's admin console.
+func (p tsPrefs) policyPlace() string {
+	switch p.ControlURL {
+	case "", "https://controlplane.tailscale.com", "https://login.tailscale.com":
+		return "Tailscale admin console, Access controls (" + aclConsole + ")"
+	}
+	return "The access policy on this tailnet's control server, " + p.ControlURL + " (with headscale: edit the policy file and reload headscale)"
 }
 
 type tsMatch struct {
@@ -101,9 +122,9 @@ type tsMatch struct {
 }
 
 // parseMatches reads the packet filter. It insists on the shape it knows: a
-// list, each entry with its "Srcs" and "Dsts" keys, each destination with both
-// port bounds in range. Anything else is an error, because an entry read as
-// empty would look like "no rule", and a missing bound would widen a rule.
+// list, each entry with its "IPProto", "Srcs" and "Dsts" keys, each destination
+// with both port bounds in range. Anything else is an error, because an entry
+// read as empty would look like "no rule", and a missing bound would widen a rule.
 func parseMatches(body []byte) ([]tsMatch, error) {
 	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
 		return nil, fmt.Errorf("expected a list of matches, got: %s", firstLine(string(body)))
@@ -113,10 +134,13 @@ func parseMatches(body []byte) ([]tsMatch, error) {
 		return nil, err
 	}
 	for i, m := range keys {
-		for _, k := range []string{"Srcs", "Dsts"} {
+		for _, k := range []string{"IPProto", "Srcs", "Dsts"} {
 			if _, ok := m[k]; !ok {
 				return nil, fmt.Errorf("match %d has no %q field", i, k)
 			}
+		}
+		if string(m["IPProto"]) == "null" {
+			return nil, fmt.Errorf("match %d has no protocol list", i)
 		}
 	}
 	var matches []tsMatch
@@ -159,6 +183,13 @@ func tsSelf(in tsInput) []netip.Addr {
 		}
 	}
 	return ips
+}
+
+// tsRunning reports whether tailscaled says it is connected to the tailnet. It
+// is false when that could not be read.
+func tsRunning(in tsInput) bool {
+	var st tsStatus
+	return in.Status.problem() == "" && json.Unmarshal(in.Status.Body, &st) == nil && st.BackendState == "Running"
 }
 
 // tsNetfilterMode returns Tailscale's netfilter mode, and whether it is known.
@@ -232,8 +263,20 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	if *prefs.ShieldsUp {
 		l.State = StateBlocked
 		l.Summary = "Tailscale shields-up is on: this node refuses every incoming connection, whatever the ACL says."
-		l.Fix = "Turn shields-up off: sudo tailscale set --shields-up=false"
+		l.Fix = "Turn shields-up off: sudo tailscale set --shields-up=false (this lets in everything the ACL allows, on every port)"
 		return l
+	}
+
+	// Tailscale throws the whole filter away, and refuses every connection, when
+	// the control server sends one that breaks tailnet lock. The rules it holds
+	// are then not the rules it enforces.
+	for _, h := range st.Health {
+		if strings.Contains(strings.ToLower(h), "invalid packet filter") {
+			return unknownLayer(LayerFilter,
+				"Tailscale says it was sent an invalid packet filter, so the rules it holds are not the ones it enforces.",
+				"tailscaled's own health warning: "+firstLine(h),
+				"Look at the warnings in `tailscale status`, and at `tailscale lock status`. An ACL rule for this port does not settle this.")
+		}
 	}
 
 	const filterHelp = "Run as root or as the Tailscale operator user. To look yourself: tailscale debug netmap (the PacketFilter section)"
@@ -253,8 +296,10 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	var sources []netip.Prefix
 	byCapability := false
 	for _, m := range matches {
-		// Tailscale's rule: an empty protocol list means TCP, UDP and ICMP.
-		if len(m.IPProto) > 0 && !containsInt(m.IPProto, protoNum) {
+		// An entry whose protocol list is empty matches nothing. A policy rule
+		// that names no protocol does not arrive here as an empty list:
+		// tailscaled has written out the protocols it stands for by then.
+		if !containsInt(m.IPProto, protoNum) {
 			continue
 		}
 		hits := false
@@ -288,8 +333,8 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	}
 
 	fix := func(src string) string {
-		return fmt.Sprintf("Tailscale admin console, Access controls (%s). Add a rule that lets the client reach this host on %s port %d, for example {\"action\": \"accept\", \"src\": [\"%s\"], \"dst\": [\"%s:%d\"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.",
-			aclConsole, q.Proto, q.Port, src, target, q.Port)
+		return fmt.Sprintf("%s. Add a rule that lets the client reach this host on %s port %d, for example {\"action\": \"accept\", \"proto\": \"%s\", \"src\": [\"%s\"], \"dst\": [\"%s:%d\"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.",
+			prefs.policyPlace(), q.Proto, q.Port, q.Proto, src, target, q.Port)
 	}
 	// A port with no rule in the list is blocked, with one known exception:
 	// tailscaled's own PeerAPI port, which the list does not govern.
@@ -301,14 +346,28 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 			"Only a real connection answers this: from the client, run reachcheck check <ssh-target> "+itoa(q.Port))
 	}
 	capReason := "a rule admits peers to this port by node capability rather than by address, which this tool cannot evaluate"
-	capHelp := "Review the policy in the Tailscale admin console: " + aclConsole
+	capHelp := "Review the policy. " + prefs.policyPlace()
+
+	accepted := func(summary string) Layer {
+		l.State, l.Summary = StateOpen, summary
+		if in.QuarantineUnread {
+			l.Details = append(l.Details, "Not read: which peers Tailscale quarantines. Releases before 1.98 do not say it here. A quarantined peer cannot start a connection, whatever the filter accepts.")
+		}
+		return l
+	}
 
 	if q.From.IsValid() {
+		for _, pfx := range in.Quarantined {
+			if pfx.Contains(q.From) {
+				l.State = StateBlocked
+				l.Summary = fmt.Sprintf("Tailscale quarantines %s: that device may answer connections from this tailnet but not start one, whatever the ACL says.", q.From)
+				l.Fix = "No ACL rule changes this. If that device was shared into this tailnet from another one, share this host with its owner as well (admin console, Machines, Share): https://tailscale.com/kb/1084/sharing. Otherwise connect from this side."
+				return l
+			}
+		}
 		for _, pfx := range sources {
 			if pfx.Contains(q.From) {
-				l.State = StateOpen
-				l.Summary = fmt.Sprintf("The packet filter accepts %s from %s.", q.label(), q.From)
-				return l
+				return accepted(fmt.Sprintf("The packet filter accepts %s from %s.", q.label(), q.From))
 			}
 		}
 		if peerAPI {
@@ -332,9 +391,13 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 		everyone = everyone || pfx.Bits() == 0
 	}
 	switch {
+	case everyone && len(in.Quarantined) > 0:
+		return unknownLayer(LayerFilter,
+			fmt.Sprintf("The packet filter accepts %s from every peer, but Tailscale quarantines some peers, and those cannot start a connection whatever the filter says.", q.label()),
+			"no peer was named, and the answer is not the same for all of them",
+			"Name the peer: --from <the client's Tailscale IP>")
 	case everyone:
-		l.State = StateOpen
-		l.Summary = fmt.Sprintf("The packet filter accepts %s from every peer.", q.label())
+		return accepted(fmt.Sprintf("The packet filter accepts %s from every peer.", q.label()))
 	case peerAPI:
 		return peerAPIUnknown()
 	case len(sources) == 0 && !byCapability:

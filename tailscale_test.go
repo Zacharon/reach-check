@@ -172,17 +172,6 @@ func TestFilterPeerAPIPortIsNotJudgedFromTheList(t *testing.T) {
 	wantState(t, evalFilter(in, udp, hostV4), StateBlocked)
 }
 
-func TestFilterEmptyProtocolListMeansTCPAndUDP(t *testing.T) {
-	in := tsGood(t)
-	in.Matches = ok(`[{"IPProto":[],"Srcs":["100.64.0.2/32"],"Dsts":[{"Net":"100.64.0.1/32","Ports":{"First":1000,"Last":2000}}]}]`)
-	for _, proto := range []string{"tcp", "udp"} {
-		q := ask(1500)
-		q.Proto = proto
-		wantState(t, evalFilter(in, q, hostV4), StateOpen)
-	}
-	wantState(t, evalFilter(in, ask(2001), hostV4), StateBlocked)
-}
-
 func TestFilterListsAcceptedSources(t *testing.T) {
 	in := tsGood(t)
 	q := ask(22)

@@ -172,6 +172,9 @@ func evalDocker(in dockerInput, q query, target netip.Addr, hostSocketCovers boo
 		}
 	}
 	bypass := "Docker-published ports bypass ufw: Docker's own NAT rules carry the traffic, so ufw allow and deny rules for this port have no effect. This is Docker's default behaviour and was not read from the ruleset."
+	if q.wantV6() {
+		bypass = "Whether ufw applies to this port's IPv6 traffic was not read. Docker forwards it past ufw when the container has an IPv6 address. Otherwise a proxy of Docker's on the host answers, and ufw's rules do apply."
+	}
 
 	switch {
 	case reachable:
@@ -204,7 +207,7 @@ func evalDocker(in dockerInput, q query, target netip.Addr, hostSocketCovers boo
 		if target.IsValid() {
 			tsAddr = target.String()
 		}
-		l.Fix = fmt.Sprintf("In the Compose file of container %s, change the port mapping %s to %s (Tailscale only) or %s (every interface), then run `docker compose up -d` in that stack's directory.",
+		l.Fix = fmt.Sprintf("In the Compose file of container %s, change the port mapping %s to %s, then run `docker compose up -d` in that stack's directory. (%s would publish it on every address this host has, a public one included.)",
 			first.container,
 			composeMapping(first.ip, q, first.privatePort),
 			composeMapping(tsAddr, q, first.privatePort),

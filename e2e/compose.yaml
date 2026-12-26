@@ -1,0 +1,8 @@
+name: demo
+services:
+  web: # published on every interface
+    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    ports: ["8086:80"]
+  admin: # published on loopback only
+    image: nginx:1.30-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    ports: ["127.0.0.1:8083:80"]

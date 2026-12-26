@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -25,7 +26,7 @@ import (
 
 type checkConfig struct {
 	Target    string // ssh destination, as you would type it after `ssh`
-	RemoteBin string // path of reachcheck on the host
+	RemoteBin string // path of reachcheck on the host; "" means look in the usual places
 	DialAddr  string // address to dial when the host could not be asked at all
 	Timeout   time.Duration
 }
@@ -59,11 +60,14 @@ func buildCheckReport(cfg checkConfig, q query, remote remoteFunc, dial dialFunc
 	stdout, exit, problem := remote(cfg.Target, cfg.RemoteBin, args)
 	state := hostUnreachable
 	var host Report
-	if problem == "" {
+	switch {
+	case problem == "":
 		state = hostAnswered
 		if host, problem = parseHostReport(stdout, exit, q); problem != "" {
 			state = hostRejected
 		}
+	case len(stdout) > 0:
+		state = hostRejected
 	}
 	if state == hostAnswered {
 		r.Layers = host.Layers
@@ -71,9 +75,17 @@ func buildCheckReport(cfg checkConfig, q query, remote remoteFunc, dial dialFunc
 	} else {
 		// Nothing on the host could be read. Every layer is unknown; none is
 		// assumed to be open.
-		resolve := fmt.Sprintf("Check that `ssh %s` works without a prompt and that the same build of reachcheck is on the host at %s (copy the Linux build there, or pass --remote-bin).", cfg.Target, cfg.RemoteBin)
+		where := cfg.RemoteBin
+		if where == "" {
+			where = "~/" + remoteFolder + ", or else on the PATH"
+		}
+		summary := "Not inspected: the host could not be asked."
+		if state == hostRejected {
+			summary = "Not known: the host answered, and its answer could not be used."
+		}
+		resolve := fmt.Sprintf("Check that `ssh %s` works without a prompt and that the same build of reachcheck is on the host at %s (copy the Linux build there, or pass --remote-bin).", cfg.Target, where)
 		for _, name := range layerOrder {
-			r.Layers = append(r.Layers, unknownLayer(name, "Not inspected: the host could not be asked.", problem, resolve))
+			r.Layers = append(r.Layers, unknownLayer(name, summary, problem, resolve))
 		}
 	}
 
@@ -118,6 +130,14 @@ func parseHostReport(stdout []byte, exit int, q query) (Report, string) {
 	}
 	if host.SchemaVersion != SchemaVersion {
 		return host, fmt.Sprintf("the host's reachcheck speaks report schema %d and this one speaks %d: install the same build on both", host.SchemaVersion, SchemaVersion)
+	}
+	// What the host says is only as good as the reachcheck that said it. Up to
+	// 1.0.1 it could answer from an ACL that was no longer in force.
+	if theirs := host.Host.Version; theirs != version {
+		if theirs == "" {
+			theirs = "older than 1.0.2"
+		}
+		return host, fmt.Sprintf("the host's reachcheck is %s and this one is %s: install the same build on both (an old copy in ~/reachcheck hides a newer one on the PATH)", theirs, version)
 	}
 
 	// The report must answer the question that was asked.
@@ -213,7 +233,8 @@ func parseHostReport(stdout []byte, exit int, q query) (Report, string) {
 // A successful connection counts only when it left this machine from the peer
 // the layers were evaluated for. With no such peer (this machine's Tailscale
 // address was not detected and --from was not given) it cannot be tied to the
-// layers either, and is not counted.
+// layers either, and is not counted. A failed attempt is held to the same rule:
+// from another address it may have failed for reasons that peer does not have.
 func attempt(cfg checkConfig, q query, state int, hostTarget string, dial dialFunc) Dial {
 	if q.Proto == "udp" {
 		return Dial{State: DialNotRun, Summary: "No connection was attempted: UDP has no handshake, so an attempt proves nothing either way."}
@@ -240,6 +261,17 @@ func attempt(cfg checkConfig, q query, state int, hostTarget string, dial dialFu
 	// peer the layers were evaluated for went by a different path. It is
 	// reported, and not counted as evidence about these layers.
 	switch {
+	case d.State == DialRefused || d.State == DialTimeout:
+		// There is no connection to read the source from, so this is the address
+		// the system says it would use.
+		switch {
+		case !q.From.IsValid():
+			d.State = DialError
+			d.Summary += " This machine's Tailscale address was not detected, so the layers were not evaluated for any one peer and this is not counted. Is Tailscale running on this machine? If it is, pass --from <this machine's Tailscale IP>."
+		case d.LocalAddr != q.From.String():
+			d.State = DialError
+			d.Summary += fmt.Sprintf(" This machine reaches that address from %s, while the layers were evaluated for the peer %s, so this says nothing about that peer and is not counted.", orUnknown(d.LocalAddr), q.From)
+		}
 	case d.State != DialConnected:
 	case !q.From.IsValid():
 		d.State = DialMismatch
@@ -262,13 +294,9 @@ func orUnknown(s string) string {
 // BatchMode means ssh fails instead of prompting for anything, and
 // UpdateHostKeys=no keeps ssh from rewriting the known-hosts file.
 func sshRemote(target, remoteBin string, args []string) ([]byte, int, string) {
-	quoted := []string{shellQuote(remoteBin)}
-	for _, a := range args {
-		quoted = append(quoted, shellQuote(a))
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", sshArgs(target, strings.Join(quoted, " "))...)
+	cmd := exec.CommandContext(ctx, "ssh", sshArgs(target, remoteCommand(remoteBin, args))...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -280,9 +308,27 @@ func sshRemote(target, remoteBin string, args []string) ([]byte, int, string) {
 	case errors.As(err, &exitErr) && exitErr.ExitCode() >= 0:
 		exit = exitErr.ExitCode()
 	default:
-		return nil, 0, "ssh could not be run or did not finish: " + err.Error()
+		return printedReport(stdout.Bytes()), 0, "ssh could not be run or did not finish: " + err.Error()
 	}
 	return interpretRemote(stdout.Bytes(), stderr.String(), exit)
+}
+
+// remoteFolder is the copy of reachcheck, relative to the ssh user's home, that
+// is preferred over one on the PATH.
+const remoteFolder = "reachcheck/reachcheck"
+
+// remoteCommand is the command line for the host's shell. Without --remote-bin
+// it runs the copy in the ssh user's home, or else the one on the PATH.
+func remoteCommand(remoteBin string, args []string) string {
+	words := []string{remoteBin}
+	if remoteBin == "" {
+		words = []string{"sh", "-c", `b=` + remoteFolder + `; [ -x "$b" ] || b=reachcheck; exec "$b" "$@"`, "sh"}
+	}
+	quoted := make([]string, 0, len(words)+len(args))
+	for _, w := range append(words, args...) {
+		quoted = append(quoted, shellQuote(w))
+	}
+	return strings.Join(quoted, " ")
 }
 
 // sshArgs is the ssh command line. "--" ends ssh's own options, so a target
@@ -297,6 +343,10 @@ func sshArgs(target, remoteCmd string) []string {
 // connection, so it never exits 0. Any other exit status (255 is ssh's own
 // failure, 127 "command not found", 64 a usage error) means there is no
 // report to trust, whatever is on stdout.
+//
+// When a report was printed all the same, it is returned with the problem, so
+// that the caller can tell a host whose answer is thrown away from one that
+// could not be asked.
 func interpretRemote(stdout []byte, stderr string, exit int) ([]byte, int, string) {
 	switch exit {
 	case ExitBlocked, ExitUndetermined, ExitDisagreement:
@@ -304,6 +354,9 @@ func interpretRemote(stdout []byte, stderr string, exit int) ([]byte, int, strin
 			return nil, exit, "the host's reachcheck printed nothing"
 		}
 		return stdout, exit, ""
+	}
+	if out := printedReport(stdout); out != nil {
+		return out, exit, fmt.Sprintf("the host printed a report, but the command that printed it exited %d, which reachcheck never does after a report", exit)
 	}
 	msg := firstLine(stderr)
 	if msg == "" {
@@ -313,6 +366,22 @@ func interpretRemote(stdout []byte, stderr string, exit int) ([]byte, int, strin
 		msg = "no output"
 	}
 	return nil, exit, fmt.Sprintf("running reachcheck on the host over ssh failed (exit %d): %s", exit, msg)
+}
+
+// reportLike matches what a report looks like, in either form and however much of
+// it arrived: a line that opens a JSON object, a field every report starts with,
+// or a line of the text report.
+var reportLike = regexp.MustCompile(`(?m)^\s*\{|"schema_version"|^reachcheck: |^\s*VERDICT:`)
+
+// printedReport returns stdout when there is a report in it, whole or in part,
+// with or without other text around it, and nil otherwise. A host that printed
+// one was asked and did answer, whatever went wrong after that. When in doubt it
+// did: the cost is a connection that is not made, not one that is believed.
+func printedReport(stdout []byte) []byte {
+	if reportLike.Match(stdout) {
+		return stdout
+	}
+	return nil
 }
 
 // shellQuote quotes one word for the remote POSIX shell.

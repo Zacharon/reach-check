@@ -11,11 +11,14 @@ Every file here is synthetic. None is a capture from a real machine.
   real host during development (Tailscale 1.104.7, the Docker Engine API,
   iproute2 `ss`). Names, addresses, ports and process names were written by
   hand.
-- `ufw_*.txt` and `iptables_*.txt` follow the documented output formats of
-  `ufw status verbose` and `iptables -S`, and the rules Tailscale's source code
-  installs in its `ts-input` chain. They were **not** modelled on a real
-  capture: reading either needs root, which was not available on the real
-  host. See "What was verified" in the top-level README.
+- `ufw_*.txt` and `iptables_*.txt` were first written from the documented
+  output formats and Tailscale's source code, without having seen real output.
+  The CI host has since printed the real thing (`e2e/`, Ubuntu 24.04, ufw
+  0.36.2, iptables 1.8.10, Tailscale 1.106.6). `ufw_app_profile_verbose.txt` and
+  `iptables_ts_input_1.106.txt` follow what it printed, with names and ports
+  written by hand. `ufw_app_profile.txt` shows a profile the way plain `ufw
+  status` does. The tool runs `ufw status verbose`, which never prints that, so
+  the file stands for a line the tool must not guess about.
 - `golden_*.json` are reports this program produced from the fixtures above.
   They pin the JSON shape. Regenerate with `go test -run Golden -update`.
 

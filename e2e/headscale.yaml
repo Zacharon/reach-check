@@ -1,0 +1,36 @@
+# Control server and relay for the two-node tailnet that exists only inside the
+# CI job. See setup.sh.
+server_url: https://172.17.0.1:8443
+listen_addr: 172.17.0.1:8443
+tls_cert_path: /etc/headscale/tls.crt
+tls_key_path: /etc/headscale/tls.key
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: ci
+    region_name: CI
+    stun_listen_addr: 172.17.0.1:3478
+    private_key_path: /var/lib/headscale/derp_server_private.key
+    ipv4: 172.17.0.1
+  urls: []
+  paths: []
+  auto_update_enabled: false
+disable_check_updates: true
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+policy:
+  mode: file
+  path: /etc/headscale/policy.json
+dns:
+  magic_dns: false
+  override_local_dns: false
+  base_domain: tailnet.test

@@ -33,6 +33,7 @@ func dialTCP(addr string, timeout time.Duration) Dial {
 		return d
 	}
 	d.State = classifyDialError(err)
+	d.LocalAddr = sourceFor(addr)
 	switch d.State {
 	case DialRefused:
 		d.Summary = fmt.Sprintf("Connection to %s was refused after %d ms.", addr, d.ElapsedMS)
@@ -66,18 +67,28 @@ func classifyDialError(err error) string {
 
 var cgnat = netip.MustParsePrefix("100.64.0.0/10") // the range Tailscale assigns IPv4 addresses from
 
-// localTailscaleAddr finds this machine's own Tailscale IPv4 address by asking
-// the operating system which source address it would use to reach the tailnet.
-// Connecting a UDP socket only consults the routing table; no packet is sent.
-func localTailscaleAddr() (netip.Addr, bool) {
-	conn, err := net.Dial("udp4", "100.100.100.100:53") // Tailscale's own service address
+// sourceFor asks the operating system which source address it would use to reach
+// addr, or returns "" when it does not say. Connecting a UDP socket only consults
+// the routing table; no packet is sent.
+func sourceFor(addr string) string {
+	conn, err := net.Dial("udp", addr)
 	if err != nil {
-		return netip.Addr{}, false
+		return ""
 	}
 	defer conn.Close()
 	ap, err := netip.ParseAddrPort(conn.LocalAddr().String())
-	if err != nil || !cgnat.Contains(ap.Addr().Unmap()) {
+	if err != nil {
+		return ""
+	}
+	return ap.Addr().Unmap().String()
+}
+
+// localTailscaleAddr finds this machine's own Tailscale IPv4 address: the one it
+// would reach Tailscale's own service address from.
+func localTailscaleAddr() (netip.Addr, bool) {
+	a, err := netip.ParseAddr(sourceFor("100.100.100.100:53"))
+	if err != nil || !cgnat.Contains(a) {
 		return netip.Addr{}, false
 	}
-	return ap.Addr().Unmap(), true
+	return a, true
 }

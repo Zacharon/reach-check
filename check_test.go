@@ -251,8 +251,15 @@ func TestInterpretRemote(t *testing.T) {
 	// which host mode never returns.
 	for _, exit := range []int{255, 127, 126, 64, 0, 130} {
 		out, _, problem := interpretRemote(report, "Connection reset by peer", exit)
-		if problem == "" || out != nil {
+		if problem == "" {
 			t.Errorf("exit %d with JSON on stdout was accepted as a report", exit)
+		}
+		// It comes back all the same, to show that the host did answer.
+		if out == nil {
+			t.Errorf("exit %d: a host that printed a report looks like one that could not be asked", exit)
+		}
+		if out, _, problem := interpretRemote([]byte("Welcome to myhost\n"), "", exit); problem == "" || out != nil {
+			t.Errorf("exit %d: a login banner was taken for an answer", exit)
 		}
 	}
 	if _, _, problem := interpretRemote(nil, "", ExitBlocked); problem == "" {

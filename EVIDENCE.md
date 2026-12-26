@@ -1,7 +1,12 @@
 # Evidence
 
-What was checked, how, and what came back. Local test evidence and live
-evidence are different things and are kept in separate sections.
+What was checked, how, and what came back. Tests with fixtures, runs against a
+real host and reviews are different things and are kept in separate sections.
+
+**Sections [6](#6-a-real-host-in-ci) and [7](#7-third-review-before-102) are the current
+evidence**: a real host, set up and questioned by CI on every push, and what an
+outside review found after that. Sections 1 to 5 record the state on 2026-11-19 and
+are kept as they were, with a note where a later section changes them.
 
 | Field | Value |
 |---|---|
@@ -14,7 +19,8 @@ evidence are different things and are kept in separate sections.
 | Host | Linux x86_64 machine, Tailscale 1.104.7, Docker, ufw active, reached with `ssh` and key auth, **no root** |
 
 Commit ids in this file refer to the private development history; this public
-repository starts from a fresh export of it. Values in this file are scrubbed. `100.64.0.1` stands for the host,
+repository starts from a fresh export of it. Values in this file are scrubbed.
+`100.64.0.1` stands for the host,
 `100.64.0.2` for the client, `myhost` for the ssh target. Port numbers other
 than 22 are stand-ins, and the services that run on the host are not named.
 The raw output stays outside the repository.
@@ -102,7 +108,7 @@ when the build breaks.
 | A failed dial is not called proof | `TestRecheckFailedDialIsNotCalledProof` |
 
 22 removed, 22 caught. Not covered this way: ignoring `SIGPIPE`, which needs a
-real closed pipe on Linux and has no test.
+real closed pipe on Linux and has no test. (Since section 6 it has one there.)
 
 ## 2. Live evidence (real host): summary only
 
@@ -170,7 +176,7 @@ part.
 | 11 | Low | Some printed fixes would change the wrong binding: `0.0.0.0` offered for an IPv6 question, an IPv6 Compose mapping without brackets, a UDP mapping without `/udp`, and the sudo hint dropping `--iface`. | **Fixed.** Tests: `TestReviewComposeMappingMatchesTheQuestion`, `TestReviewListenerHonoursInterfaceAndFamily`. |
 | 12 | Low | The documents overstated a few things: `collectHost` as the only code that touches the system, exit 0 always needing a dial (`help` and `version` exit 0), text mode ignoring a failed write, "every input is a fixture file", and a pointer to a review that was still pending. `ssh` could update its known-hosts file. | **Fixed.** Wording corrected here and in the README and AGENTS.md; a failed write now exits 2 in both modes (`TestReviewWriteFailureIsNotAnAnswer`); `ssh` runs with `UpdateHostKeys=no`. |
 | S1 | Suspected, medium | Fixture values in the two earlier commits might be real ports. | **Confirmed and fixed.** Some were. The three local commits were rewritten so that no commit on `main` holds them; see section 5. |
-| S2 | Suspected, medium | Tailscale and netfilter behaviour assumed without evidence for this version: the empty protocol list, the scope of the PeerAPI exception, and iptables listings that do not show the ruleset ufw uses. | **Addressed in part.** The chain check now requires ufw's own chains in the listing it reads and says `unknown` otherwise. The README states the PeerAPI exception as it is implemented. The empty-protocol rule stays, recorded above as never seen live. |
+| S2 | Suspected, medium | Tailscale and netfilter behaviour assumed without evidence for this version: the empty protocol list, the scope of the PeerAPI exception, and iptables listings that do not show the ruleset ufw uses. | **Addressed in part.** The chain check now requires ufw's own chains in the listing it reads and says `unknown` otherwise. The README states the PeerAPI exception as it is implemented. The empty-protocol rule stays, recorded above as never seen live. (The rule was wrong and is gone: section 6, bug 3.) |
 
 The reviewer also listed tests that did not test what their names promised.
 Those are the ones named in the table above. The claim first made here, that
@@ -253,3 +259,226 @@ sweep printed were not written anywhere in the repository.
 - **Outside the repository.** Raw captures and the scrubbing scripts, which
   have to name the real values, are kept in the ignored `raw/` folder and
   never staged.
+
+## 6. A real host in CI
+
+| Field | Value |
+|---|---|
+| Added | 2026-12-26 |
+| Where | The `real-host` job in `.github/workflows/ci.yml`, on every push to `main` and every pull request. Scripts and configuration in `e2e/`. |
+| Author | Claude (Anthropic, model Opus 5.6) through Claude Code, under the owner's direction. No second party has reviewed this section's code yet. |
+| Host | A GitHub-hosted Ubuntu 24.04 runner, made for the run and destroyed after it. ufw 0.36.2 active (`ufw allow OpenSSH` first), Docker 28.0.4, iptables 1.8.10 (nf_tables), Tailscale 1.106.6 from its `.deb`. |
+| Second node | The official Tailscale container, same version, with its own interface, routes and tailnet address. `reachcheck check` and `curl` run in its network namespace. |
+| Tailnet | Real WireGuard between two `tailscaled` processes. The control server and relay are headscale 0.29.9 on the same runner, so no Tailscale account or secret is involved. |
+| Asked as | `root`; a user in the docker group who is Tailscale's operator; a user with no rights. |
+
+**How a scenario is judged.** The script sets something up, writes down what the
+answer has to be, and compares the verdict, the process's exit status, the
+blocking layer, the state of all four layers and the connection. `curl` makes the
+same connection from the second node at the same time, and has to get the same
+result as `reachcheck`. For each kind of block the script then carries out the
+fix that `reachcheck` printed, taken from its output, and asks again.
+
+**Result: 46 checks, 0 failed** ([run](https://github.com/Zacharon/reach-check/actions/runs/51975211156) of commit `3db629c`).
+
+`check` was asked from the second node, over ssh as the user named; `host` on the
+host itself. `member` and `outsider` are the two users without root. Layers are in
+the order listener, docker, ufw, Tailscale filter. "Connection" is what both
+`reachcheck` and `curl` got. Rows 31 to 41 ran with Tailscale's netfilter mode off,
+so that ufw is in the path, and rows 45 and 46 with Docker's userland proxy off.
+
+| # | What was set up | Asked | Port | Verdict | Layers | Connection |
+|---|---|---|---|---|---|---|
+| 1 | service up, ufw denies the port: Tailscale lets it in before ufw | check, root | 8080 | `reachable`, exit 0 | open, n/a, n/a, open | connected |
+| 2 | the same port without Tailscale: the ufw rule does work | curl, LAN | 8080 |  |  | timeout |
+| 3 | asked on the host: nothing blocks, but nothing connected either | host, root | 8080 | `open_unconfirmed`, exit 2 | open, n/a, n/a, open | none made |
+| 4 | without root: ufw stays unknown, the connection settles it | check, member | 8080 | `reachable`, exit 0 | open, n/a, unknown, open | connected |
+| 5 | without root and without a connection: not determined | host, member | 8080 | `undetermined`, exit 2 | open, n/a, unknown, open | none made |
+| 6 | no rights at all: three layers stay unknown | check, outsider | 8080 | `reachable`, exit 0 | open, unknown, unknown, unknown | connected |
+| 7 | no rights and no connection: not determined | host, outsider | 8080 | `undetermined`, exit 2 | open, unknown, unknown, unknown | none made |
+| 8 | after those six runs of reachcheck, nothing on the host has changed | - | 8080 | nothing changed |  |  |
+| 9 | nothing listens on the port | check, root | 8081 | `blocked`, exit 1, at `listener` | blocked, n/a, n/a, open | refused |
+| 10 | after the printed fix: the service is started | check, root | 8081 | `reachable`, exit 0 | open, n/a, n/a, open | connected |
+| 11 | the service listens on loopback only | check, root | 8082 | `blocked`, exit 1, at `listener` | blocked, n/a, n/a, open | refused |
+| 12 | after the printed fix: it listens on the Tailscale address | check, root | 8082 | `reachable`, exit 0 | open, n/a, n/a, open | connected |
+| 13 | Docker publishes the port on 127.0.0.1 only | check, root | 8083 | `blocked`, exit 1, at `listener` | blocked, blocked, n/a, open | refused |
+| 14 | the ACL has no rule for the port | check, root | 9000 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, n/a, blocked | timeout |
+| 15 | the same block, asked on the host without root | host, member | 9000 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, unknown, blocked | none made |
+| 16 | the README's transcript is what it really prints | text | 9000 | same text, exit 1 |  |  |
+| 17 | after the printed fix: the rule is in the ACL | check, root | 9000 | `reachable`, exit 0 | open, n/a, n/a, open | connected |
+| 18 | the rule is taken out of the ACL again | check, root | 9000 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, n/a, blocked | timeout |
+| 19 | Tailscale's shields-up is on | check, root | 8080 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, n/a, blocked | timeout |
+| 20 | after the printed fix: shields-up is off | check, root | 8080 | `reachable`, exit 0 | open, n/a, n/a, open | connected |
+| 21 | an IPv6 peer: ip6tables is not read, so ufw is unknown | check, root | 8090 | `reachable`, exit 0 | open, n/a, unknown, open | connected |
+| 22 | a UDP port: no connection is attempted | check, root | 8091 | `open_unconfirmed`, exit 2 | open, n/a, n/a, open | none made |
+| 23 | tailscaled's own PeerAPI port: no rule in the list, admitted anyway | check, root | 58436 | `reachable`, exit 0 | open, n/a, n/a, unknown | connected |
+| 24 | asked about another peer: a connection from this one proves nothing about it | check, root | 8080 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, n/a, blocked | mismatch |
+| 25 | the host answers a different question: thrown away, --dial is not used | check, root | 8080 | `undetermined`, exit 2 | unknown, unknown, unknown, unknown | none made |
+| 26 | no reachcheck on the host, address given with --dial | check, root | 8080 | `reachable`, exit 0 | unknown, unknown, unknown, unknown | connected |
+| 27 | the ssh login is refused | check, nobody | 8080 | `undetermined`, exit 2 | unknown, unknown, unknown, unknown | none made |
+| 28 | nobody is left to read the report: exit 2, not a death by signal | host, root | 8080 | exit 2 |  |  |
+| 29 | a DROP in Docker's DOCKER-USER chain: Tailscale's forward chain comes first | check, root | 8086 | `reachable`, exit 0 | open, open, n/a, open | connected |
+| 30 | a hand-written iptables rule ahead of Tailscale's chain | check, root | 8080 | `undetermined`, exit 2 | open, n/a, unknown, open | timeout |
+| 31 | the same DROP in DOCKER-USER, now consulted: outside the four layers | check, root | 8086 | `disagreement`, exit 3 | open, open, n/a, open | timeout |
+| 32 | Docker publishes the port: ufw's deny rule is bypassed | check, root | 8086 | `reachable`, exit 0 | open, open, n/a, open | connected |
+| 33 | Docker publishes it on 127.0.0.1 only, with ufw in the path | check, root | 8083 | `blocked`, exit 1, at `listener` | blocked, blocked, n/a, open | timeout |
+| 34 | after the printed fix: published on the Tailscale address, ufw untouched | check, root | 8083 | `reachable`, exit 0 | open, open, n/a, open | connected |
+| 35 | ufw's default policy denies it | check, root | 8084 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, open | timeout |
+| 36 | the same block without root: unknown, not guessed | check, member | 8084 | `undetermined`, exit 2 | open, n/a, unknown, open | timeout |
+| 37 | after the printed fix: a ufw allow rule on tailscale0 | check, root | 8084 | `reachable`, exit 0 | open, n/a, open, open | connected |
+| 38 | an explicit ufw deny rule | check, root | 8085 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, open | timeout |
+| 39 | after the printed fix: the allow rule comes first | check, root | 8085 | `reachable`, exit 0 | open, n/a, open, open | connected |
+| 40 | ufw allow OpenSSH: the profile's port is read, and only the ACL is in the way | host, root | 22 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, open, blocked | none made |
+| 41 | a ufw LIMIT rule counts as allow | check, root | 8092 | `reachable`, exit 0 | open, n/a, open, open | connected |
+| 42 | Tailscale is stopped, and ufw denies the port: Tailscale is the blocker, not ufw | host, root | 8080 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, unknown, blocked | none made |
+| 43 | after the printed fix: Tailscale is up | check, root | 8080 | `reachable`, exit 0 | open, n/a, n/a, open | connected |
+| 44 | tailscaled is not running at all, so its state cannot be read | host, root | 8080 | `undetermined`, exit 2 | open, n/a, unknown, unknown | none made |
+| 45 | published on every interface: dockerd holds the socket itself | check, root | 8087 | `reachable`, exit 0 | open, open, n/a, open | connected |
+| 46 | published on 127.0.0.1 only | check, root | 8088 | `blocked`, exit 1, at `listener` | blocked, blocked, n/a, open | refused |
+
+The whole job was also run once with Tailscale 1.96.4 on the host, a release
+that has to be asked for its filter the old way: 46 checks, 0 failed
+([run](https://github.com/Zacharon/reach-check/actions/runs/51974887137)).
+
+### What the real runs found
+
+The first complete run was made against the code as it stood in v1.0.1, before
+any repair: 28 scenarios, 5 failed ([run](https://github.com/Zacharon/reach-check/actions/runs/51970350804)). Two of the five
+were bug 2. The other three were wrong expectations on the part of the script's
+author, and corrected the documents instead of the code.
+
+| # | Bug | What it did | Test that fails without the repair |
+|---|---|---|---|
+| 1 | The packet filter was read from tailscaled's `debug-packet-filter-matches`. Since Tailscale 1.100 a changed ACL updates the filter that is enforced and not what that endpoint returns. | After an ACL change the tool could answer from the old filter: "blocked" for a port the fix it had advised had just opened, and "open" for one whose access had been taken away. | `TestRealHostFilterIsTheOneBeingEnforced` |
+| 2 | `ufw status verbose` prints a rule made from an application profile as `22/tcp (OpenSSH)`. The parser knew only the bare name, which that command never prints. | On any host set up with `ufw allow OpenSSH`, a port that ufw really blocked came out as `undetermined`. | `TestRealHostUfwApplicationProfile` |
+| 3 | A packet-filter entry with an empty protocol list was read as "TCP and UDP". Tailscale's source says such an entry matches nothing, and on the real host a policy rule that named no protocol arrived with its protocols written out. | Could have called a closed port open. Never seen to happen. | `TestRealHostEmptyProtocolListMatchesNothing` |
+| 4 | Tailscale takes its firewall chains away when it stops. The tool took their absence to mean that ufw sees tailnet traffic. | On a host where Tailscale was stopped, the verdict was "blocked at ufw", with a ufw rule as the fix ([run](https://github.com/Zacharon/reach-check/actions/runs/51971724361)). | `TestRealHostUfwIsNotBlamedWhileTailscaleIsStopped` |
+| 5 | The fix for an ACL block named Tailscale's admin console whatever control server the node belongs to. | On a tailnet run by headscale it sent the reader to a policy that does not govern the host. | `TestRealHostFixNamesTheControlServer` |
+| 6 | `check` looked for `reachcheck` on the host in one folder of the ssh user's home only. | Installed on the PATH, as the README now says, it was not found. | `TestRealHostCheckFindsReachcheckOnThePath` |
+
+Bugs 1, 2, 4 and 5 showed up in a run. Bug 3 came from reading Tailscale's
+source against the filter the host printed, and bug 6 from writing the install
+line.
+
+**Bug 1 on the real host.** It first looked like a flaky job: after an ACL
+change the script waited for the new filter, and in some runs that never came.
+headscale's log showed that it had the new policy, and Tailscale's source showed
+why the endpoint did not. The two ways of reading the filter were then run
+side by side, asking right after `curl` had seen the change take effect
+([run](https://github.com/Zacharon/reach-check/actions/runs/51974180501)):
+
+| Filter read from | Runs | Result |
+|---|---|---|
+| `debug-packet-filter-matches`, as in v1.0.1 | 3 | Wrong in all 3, exit 3: twice "blocked" with access just given and the connection succeeding, once "open" with access just taken away and the connection failing |
+| the live netmap | 4 | Right in all 4, both ways. In one of them the old endpoint still lacked the rule while the port already answered |
+
+What the real host corrected in the documents:
+
+- A DROP in Docker's `DOCKER-USER` chain did not stop tailnet traffic there in
+  Tailscale's default mode, because Tailscale's forward chain came first. The
+  README said such a rule ends in `disagreement`. It does with the mode off.
+- With Docker's userland proxy off, a published port still has a listening
+  socket: `dockerd` holds it. The README called that case "no host socket".
+- `ts-input` accepts `tailscale0` before its CGNAT rules, not after them as the
+  fixture had it. The tool reads both orders.
+
+### One failure without an explanation
+
+During development one job stopped before it had asked anything, because
+headscale did not answer within 30 seconds of being started ([run](https://github.com/Zacharon/reach-check/actions/runs/51972215869)).
+The cause was not found. More than 400 restarts at different moments of its first
+start did not bring it back, and none of the more than 40 setups since has failed
+that way. The setup now keeps headscale from starting before it is configured,
+and prints the services' logs when anything fails.
+
+### Do the new tests bite?
+
+Each repair was taken out in turn in CI, and the test named for it was run. It
+counts as caught only when the code still builds and that test fails. The job
+that did this was run and not kept ([run](https://github.com/Zacharon/reach-check/actions/runs/51972215869), and
+[run](https://github.com/Zacharon/reach-check/actions/runs/51974410164) for the first row).
+
+| Repair removed | Caught by |
+|---|---|
+| The filter is read from the live netmap | `TestRealHostFilterIsTheOneBeingEnforced` |
+| ufw's application-profile rules are read | `TestRealHostUfwApplicationProfile` |
+| The fix names the node's control server | `TestRealHostFixNamesTheControlServer` |
+| An empty protocol list matches nothing | `TestRealHostEmptyProtocolListMatchesNothing` |
+| `check` looks on the PATH | `TestRealHostCheckFindsReachcheckOnThePath` |
+| ufw is not blamed while Tailscale is stopped | `TestRealHostUfwIsNotBlamedWhileTailscaleIsStopped` |
+| A chain order that was not checked is not stated as a fact | same |
+
+7 removed, 7 caught. With nothing removed: 76 test functions, 293 passing
+results including subtests, 0 failed, 0 skipped.
+
+### Still not shown on a real host
+
+- **Tailscale's own control plane.** CI uses headscale. The node software is the
+  same, and the filter arrives in the same form, but the policy was written and
+  delivered by headscale. The runs on 2026-11-19 (section 2) were on Tailscale's.
+- **Rules that admit peers by node capability.** headscale 0.29.9 sends none.
+- **A disagreement where a layer says blocked and the connection succeeds.** Seen
+  once, on 2026-11-19.
+- **ufw's default policy set to allow, and rules with a source or destination
+  address, a port range or a port list.** Fixtures only.
+- **A conditional jump to Tailscale's chain, and a host report that contradicts
+  itself.** Fixtures only; neither happens without someone making it happen.
+- **A connection when no peer is named,** which is not counted. Fixtures only: on
+  the CI host the client's address is always detected.
+- **Any distribution but Ubuntu 24.04, `iptables-legacy`, and Tailscale's
+  nftables mode.**
+- **Another machine as the client.** The second node is a container on the same
+  runner. Its packets do go through WireGuard and the host's firewall, but never
+  over a physical network.
+- **The macOS build.**
+
+## 7. Third review, before 1.0.2
+
+| Field | Value |
+|---|---|
+| Reviewer | Codex (OpenAI), model `gpt-6.3-astra`, reasoning effort high. A different provider from the author. It was asked to break the release and was not told what the author thought of it. |
+| When | 2026-12-26, in three rounds: the whole change (commit `ef51c50`), the repairs (`49e0042`), and the second repairs (`e51f74b`). |
+| What it did | Read the code, Tailscale's, ufw's and Docker's own sources, and the CI logs. It ran nothing and changed nothing. |
+| Its judgement | Hold, three times. The third was over one gap in the repair of T3, and it raised two smaller points. All three were answered in commit `8cb9a71`. **No second party has read that commit**: the reviewer could not be started again that day. |
+| Repaired by | Claude (Anthropic), who wrote the change. |
+
+| # | Finding | What it did | Repair |
+|---|---|---|---|
+| T1 | The suggested ACL rule named no protocol. | Asked about TCP, it let in UDP on that port as well. | The rule names the protocol. |
+| T2 | The suggested ufw rule named no source. | It let in every device the ACL lets in. | It names the peer asked about and this host's Tailscale address, and says how to widen it. |
+| T3 | A report with the wrong exit status, behind a login banner, cut short, or from an ssh that died was taken for "could not be asked". | With `--dial`, a port the host had just called blocked could come out as `reachable`, exit 0, from another machine's answer. | Any output that holds a report is an answer, and one that cannot be used is thrown away without a connection. |
+| T4 | A ufw rule on `tailscale+` was compared letter by letter. | A deny was passed over. | A trailing `+` is a prefix, as in iptables. |
+| T5 | A ufw rule with a bare IPv6 address was read as an IPv4 rule. | A deny for an IPv6 peer was passed over. | The family is read from the addresses too. |
+| T6 | A port published by Docker was said to bypass ufw for IPv6 as well. | Docker's proxy on the host usually answers IPv6, and ufw does see that. | For an IPv6 peer ufw's own rules are judged, and `unknown` is the answer when they do not allow the port. |
+| T7 | Quarantined peers, and a filter that tailnet lock rejects, were not considered. | `open` for a peer that cannot start a connection. | Quarantined peers are `blocked`; a rejected filter, and "every peer" when some are quarantined, are `unknown`. |
+| T8 | A filter entry without a protocol list was read as "matches nothing". | A changed format could have become "blocked". | The layer is `unknown`. |
+| T9 | A ufw profile called "Office ALLOW List" hid the action of its rule. | A deny was passed over. | Names are taken out before the action is looked for, and a line with two possible actions is not guessed at. |
+| T10 | A failed attempt from another address was held against the peer asked about. | `disagreement` without grounds. | It is `error`, and not counted. |
+| T11 | An older reachcheck on the host kept answering. | Its known mistakes stayed in the answers after the client was updated. | The host has to run the same version. |
+| T12 | The release workflow could write everywhere, and did more than its comment said. | Nothing yet; it had not been used. | Only the job that makes the draft can write. |
+
+Each has a test in `review3_test.go`, except T12. Those that a real host can show are
+checks in CI as well. There are now 55, all passing
+([run](https://github.com/Zacharon/reach-check/actions/runs/52026402660) of commit `8cb9a71`).
+Section 6 lists the first 46. These are the nine that came after:
+
+| What was set up | Asked | Port | Verdict | Layers | Connection |
+|---|---|---|---|---|---|
+| the printed ACL rule lets in TCP only: UDP on the same port stays blocked | host, root | 9000 | `blocked`, exit 1, at `listener` | blocked, n/a, n/a, blocked | none made |
+| asked about another peer, and this one's attempt fails | check, root | 9000 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, n/a, blocked | error, not counted |
+| the host reports a block, behind a banner and with exit 0, and `--dial` is given | check, root | 9000 | `undetermined`, exit 2 | unknown, unknown, unknown, unknown | none made |
+| the report says it is from an older reachcheck, and `--dial` is given | check, root | 8080 | `undetermined`, exit 2 | unknown, unknown, unknown, unknown | none made |
+| Docker publishes the port, ufw denies it, and the peer uses IPv6 | check, root | 8086 | `undetermined`, exit 2 | open, open, unknown, open | timeout |
+| the printed ufw rule is for one peer: another stays blocked | host, root | 8084 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, blocked | none made |
+| a ufw deny rule on `tailscale+`, with an allow after it | check, root | 8093 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, open | timeout |
+| a ufw deny rule for a profile called "Office ALLOW List", with an allow after it | check, root | 8094 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, open | timeout |
+| a ufw deny rule for one IPv6 address, which ufw lists without "(v6)", with an allow after it | check, root | 8090 | `undetermined`, exit 2 | open, n/a, unknown, open | timeout |
+
+The same checks were run once against the code as it was before these repairs
+([run](https://github.com/Zacharon/reach-check/actions/runs/52025440500)): eight of the
+nine fail there. The ninth, that the printed ufw rule is for one peer, says nothing about
+the old code, because the script looks for the rule in its new wording. In four of the
+eight the tool had said that nothing on the host was in the way, and the connection failed.
+
+Not shown on a real host: a quarantined peer and a filter rejected by tailnet lock.
+headscale has neither, so both rest on Tailscale's source and fixtures.
