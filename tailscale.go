@@ -17,7 +17,7 @@ import (
 //
 //	/localapi/v0/status?peers=false          BackendState, Self.TailscaleIPs
 //	/localapi/v0/prefs                       ShieldsUp, NetfilterMode
-//	/localapi/v0/debug-packet-filter-matches the filter the node is enforcing
+//	/localapi/v0/debug?action=current-netmap PacketFilter, the filter the node is enforcing
 //
 // The filter is a list of matches. A packet is accepted when one match has its
 // protocol, a source prefix containing its source, and a destination whose
@@ -27,8 +27,9 @@ import (
 //	 "Dsts":[{"Net":"100.64.0.1/32","Ports":{"First":8096,"Last":8096}}],"Caps":[]}
 //
 // The same list is what `tailscale debug netmap` prints under "PacketFilter".
-// Tailscale documents both as debug interfaces, so their shape may change with
-// a Tailscale release; when it does not parse, the layer is unknown.
+// readFilter in host.go says how older releases are asked. Tailscale documents
+// all of these as debug interfaces, so their shape may change with a Tailscale
+// release; when it does not parse, the layer is unknown.
 
 // apiResult is one LocalAPI response.
 type apiResult struct {

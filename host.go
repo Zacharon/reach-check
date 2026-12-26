@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -16,13 +19,14 @@ import (
 // Host mode: inspect the machine this program is running on.
 //
 // collectHost is the only place that touches the system, and everything it
-// does is a read: it lists sockets, GETs two local Unix-socket APIs, and runs
+// does is a read: it lists sockets, asks two local Unix-socket APIs, and runs
 // `ufw status` and `iptables -S`. buildHostReport turns what was read into the
 // four layers and is pure, which is what the tests exercise.
 
 const (
 	dockerSock = "/var/run/docker.sock"
 	tsSock     = "/var/run/tailscale/tailscaled.sock"
+	localAPI   = "http://local-tailscaled.sock/localapi/v0/"
 )
 
 // hostInputs is everything read from the host, exactly as it was read.
@@ -54,10 +58,9 @@ func collectHost(q query) hostInputs {
 		}
 	}
 
-	const localAPI = "http://local-tailscaled.sock/localapi/v0/"
 	in.TS.Status = unixGet(tsSock, localAPI+"status?peers=false")
 	in.TS.Prefs = unixGet(tsSock, localAPI+"prefs")
-	in.TS.Matches = unixGet(tsSock, localAPI+"debug-packet-filter-matches")
+	in.TS.Matches = readFilter(tsSock)
 
 	in.Ufw.Status = runCmd("ufw", "status", "verbose")
 	// The netfilter ruleset only matters, and is only read, when ufw is active.
@@ -157,8 +160,37 @@ func runCmd(name string, args ...string) cmdResult {
 	return cmdResult{Out: string(out), Err: err}
 }
 
+// readFilter gets the packet filter tailscaled is enforcing, as a list of
+// matches. Nothing else in the netmap it comes with is looked at.
+//
+// debug-packet-filter-matches is the obvious place to ask, and the wrong one.
+// Since Tailscale 1.100 a changed ACL updates the filter without updating what
+// that endpoint returns, which can stay the filter from before the change.
+// Releases that do not know current-netmap (before 1.98) do not have that gap.
+func readFilter(sock string) apiResult {
+	// Tailscale's debug requests are all POSTs. This one only reads.
+	r := unixDo(http.MethodPost, sock, localAPI+"debug?action=current-netmap")
+	if r.Err == nil && r.Code == http.StatusBadRequest && bytes.Contains(r.Body, []byte("unknown action")) {
+		return unixGet(sock, localAPI+"debug-packet-filter-matches")
+	}
+	if r.problem() != "" {
+		return r
+	}
+	var netmap struct{ PacketFilter json.RawMessage }
+	if err := json.Unmarshal(r.Body, &netmap); err != nil {
+		return apiResult{Err: fmt.Errorf("unexpected netmap: %w", err)}
+	}
+	if netmap.PacketFilter == nil {
+		return apiResult{Err: errors.New("the netmap has no PacketFilter field")}
+	}
+	r.Body = netmap.PacketFilter
+	return r
+}
+
 // unixGet performs one HTTP GET over a Unix socket.
-func unixGet(sock, url string) apiResult {
+func unixGet(sock, url string) apiResult { return unixDo(http.MethodGet, sock, url) }
+
+func unixDo(method, sock, url string) apiResult {
 	client := &http.Client{
 		Timeout: 5 * time.Second,
 		// A redirect is not an answer. Return it as it is, and let the caller
@@ -170,11 +202,15 @@ func unixGet(sock, url string) apiResult {
 			},
 		},
 	}
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		return apiResult{Err: err}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return apiResult{Err: err}
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	return apiResult{Body: body, Code: resp.StatusCode, Err: err}
 }
