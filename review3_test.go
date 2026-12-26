@@ -45,17 +45,17 @@ func TestThirdReviewUfwFixIsForThePeerAskedAbout(t *testing.T) {
 
 	l := evalUfw(byDefault, ask(4000), hostV4, false, 0, true)
 	wantState(t, l, StateBlocked)
-	wantContains(t, l.Fix, `sudo ufw allow in on tailscale0 from 100.64.0.2 to any port 4000 proto tcp (for every device your ACL lets in, leave out "from 100.64.0.2")`)
+	wantContains(t, l.Fix, `sudo ufw allow in on tailscale0 from 100.64.0.2 to 100.64.0.1 port 4000 proto tcp (for every device your ACL lets in, leave out "from 100.64.0.2")`)
 	l = evalUfw(byRule, ask(4000), hostV4, false, 0, true)
 	wantState(t, l, StateBlocked)
-	wantContains(t, l.Fix, "sudo ufw insert 1 allow in on tailscale0 from 100.64.0.2 to any port 4000 proto tcp (")
+	wantContains(t, l.Fix, "sudo ufw insert 1 allow in on tailscale0 from 100.64.0.2 to 100.64.0.1 port 4000 proto tcp (")
 
 	// With nobody named there is only the wide rule, and the fix says it is wide.
 	q := ask(4000)
 	q.From = netip.Addr{}
 	l = evalUfw(byDefault, q, hostV4, false, 0, true)
 	wantState(t, l, StateBlocked)
-	wantContains(t, l.Fix, "sudo ufw allow in on tailscale0 to any port 4000 proto tcp (this lets in every device your ACL lets in")
+	wantContains(t, l.Fix, "sudo ufw allow in on tailscale0 to 100.64.0.1 port 4000 proto tcp (this lets in every device your ACL lets in")
 }
 
 // A host whose report arrived with an exit status that does not go with it was
@@ -228,7 +228,10 @@ func TestThirdReviewAnyReportIsAnAnswer(t *testing.T) {
 	for name, out := range map[string]string{
 		"a banner in front": "Welcome to myhost\n" + golden,
 		"cut short":         golden[:200],
+		"cut very short":    "{\n  \"schem",
+		"without a schema":  `{"mode":"host","port":9000,"verdict":{"result":"blocked","exit_code":1}}`,
 		"as text":           "reachcheck: TCP port 9000 on this host\n\nVERDICT: BLOCKED\n",
+		"as half a text":    "Welcome\nreachcheck: TCP port 9000 on this host, asked for peer 100.64.0.2\n\n  1. Listener           OPEN",
 	} {
 		for _, exit := range []int{0, ExitBlocked, 255} {
 			answers := func(string, string, []string) ([]byte, int, string) { return interpretRemote([]byte(out), "", exit) }
@@ -283,6 +286,11 @@ func TestThirdReviewProfileNameWithAnActionInIt(t *testing.T) {
 			t.Errorf("%q was read as %+v", line, r)
 		}
 	}
+	// A profile called "v6", in a rule for IPv4: not an IPv6 rule, and not passed
+	// over as one.
+	in = ufwSays(t, "deny", "8080/tcp (v6)                  DENY IN     Anywhere\n8080/tcp                       ALLOW IN    Anywhere")
+	wantState(t, evalUfw(in, ask(8080), hostV4, false, 0, true), StateUnknown)
+
 	// Two words that could be the action, and no telling which one is.
 	for _, line := range []string{"8080/tcp (Office; ALLOW) DENY IN Anywhere", "8080/tcp on ALLOW DENY IN Anywhere"} {
 		if r := parseUfwRule(line); !r.Unparsed || r.Action != "" {

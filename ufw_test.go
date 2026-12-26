@@ -289,12 +289,12 @@ func TestUfwFixes(t *testing.T) {
 	// Blocked by the default policy: a plain allow is enough.
 	l := evalUfw(in, ask(4000), hostV4, false, 0, false)
 	wantState(t, l, StateBlocked)
-	wantContains(t, l.Fix, "sudo ufw allow in on tailscale0 from 100.64.0.2 to any port 4000 proto tcp")
+	wantContains(t, l.Fix, "sudo ufw allow in on tailscale0 from 100.64.0.2 to 100.64.0.1 port 4000 proto tcp")
 
 	// Blocked by an explicit deny: the allow has to go in front of it.
 	l = evalUfw(in, ask(9000), hostV4, false, 0, false)
 	wantState(t, l, StateBlocked)
-	wantContains(t, l.Fix, "sudo ufw insert 1 allow in on tailscale0 from 100.64.0.2 to any port 9000 proto tcp")
+	wantContains(t, l.Fix, "sudo ufw insert 1 allow in on tailscale0 from 100.64.0.2 to 100.64.0.1 port 9000 proto tcp")
 }
 
 func TestUfwUnprivilegedHint(t *testing.T) {

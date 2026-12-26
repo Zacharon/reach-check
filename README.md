@@ -68,13 +68,11 @@ An AI model (Claude, from Anthropic) wrote the code, the tests and this README
 under the owner's direction. The owner set the goal and the rules in
 [DIRECTION.md](DIRECTION.md) and [AGENTS.md](AGENTS.md) and did not hand-write
 the code. A second AI model from a different provider (Codex, from OpenAI)
-reviewed it twice: once in full, and once to check the repairs made after the
-first review. The second review found more, including two ways the tool could
-still say `reachable` without proof. Those were repaired too. Each of those
-last repairs has a test that fails when the repair is removed, but no second
-party has read them. The same goes for the CI host and the bugs it found, which
-came later. The findings of both reviews, the bugs, and what was done about each
-are in [EVIDENCE.md](EVIDENCE.md).
+reviews it. Before 1.0.2 it said "hold" twice, and it was right both times: among
+other things, one suggested firewall rule let in more than was asked, and a port the
+host had called blocked could come out as `reachable`. Every finding, what was done
+about it, and what has still not been shown are in [EVIDENCE.md](EVIDENCE.md). No
+person outside the project has reviewed the code.
 
 ## Install
 

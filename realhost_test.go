@@ -53,7 +53,7 @@ func TestRealHostUfwApplicationProfile(t *testing.T) {
 	in := ufwInput{Status: status, IptInput: cmdResult{Out: fixture(t, "iptables_input_no_ts.txt")}}
 	l := evalUfw(in, ask(4000), hostV4, false, netfilterOn, true)
 	wantState(t, l, StateBlocked)
-	wantContains(t, l.Fix, "sudo ufw allow in on tailscale0 from 100.64.0.2 to any port 4000 proto tcp")
+	wantContains(t, l.Fix, "sudo ufw allow in on tailscale0 from 100.64.0.2 to 100.64.0.1 port 4000 proto tcp")
 	l = evalUfw(in, ask(443), hostV4, false, netfilterOn, true)
 	wantState(t, l, StateOpen)
 	wantContains(t, l.Summary, "80,443/tcp (Nginx Full)")

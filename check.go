@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -367,11 +368,17 @@ func interpretRemote(stdout []byte, stderr string, exit int) ([]byte, int, strin
 	return nil, exit, fmt.Sprintf("running reachcheck on the host over ssh failed (exit %d): %s", exit, msg)
 }
 
+// reportLike matches what a report looks like, in either form and however much of
+// it arrived: a line that opens a JSON object, a field every report starts with,
+// or a line of the text report.
+var reportLike = regexp.MustCompile(`(?m)^\s*\{|"schema_version"|^reachcheck: |^\s*VERDICT:`)
+
 // printedReport returns stdout when there is a report in it, whole or in part,
 // with or without other text around it, and nil otherwise. A host that printed
-// one was asked and did answer, whatever went wrong after that.
+// one was asked and did answer, whatever went wrong after that. When in doubt it
+// did: the cost is a connection that is not made, not one that is believed.
 func printedReport(stdout []byte) []byte {
-	if bytes.Contains(stdout, []byte(`"schema_version"`)) || bytes.Contains(stdout, []byte("VERDICT:")) {
+	if reportLike.Match(stdout) {
 		return stdout
 	}
 	return nil

@@ -155,6 +155,12 @@ func parseUfwRule(line string) ufwRule {
 		r.Unparsed = true
 		return r
 	}
+	// Between two "Anywhere"s ufw prints "(v6)" on both sides or on neither. On one
+	// side only it is the name of a profile that someone called "v6".
+	if to.v6 != from.v6 && !to.addr.IsValid() && !from.addr.IsValid() {
+		r.Unparsed = true
+		return r
+	}
 	// ufw prints "(v6)" only where the family is not plain from an address.
 	r.V6 = to.v6 || from.v6 || to.addr.Addr().Is6() || from.addr.Addr().Is6()
 	r.Iface, r.Ports, r.Proto, r.Dst, r.Src = to.iface, to.ports, to.proto, to.addr, from.addr
@@ -592,7 +598,11 @@ func evalUfw(in ufwInput, q query, target netip.Addr, dockerPublishes bool, netf
 			from = "from " + q.From.String() + " "
 			scope = "for every device your ACL lets in, leave out \"" + strings.TrimSpace(from) + "\""
 		}
-		rule := fmt.Sprintf("allow in on %s %sto any port %d proto %s", q.Iface, from, q.Port, q.Proto)
+		to := "any"
+		if target.IsValid() {
+			to = target.String()
+		}
+		rule := fmt.Sprintf("allow in on %s %sto %s port %d proto %s", q.Iface, from, to, q.Port, q.Proto)
 		if d.ByRule {
 			l.Fix = "An earlier deny rule wins over a later allow, so put the allow first: sudo ufw insert 1 " + rule + " (" + scope + ")."
 		} else {

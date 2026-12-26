@@ -3,9 +3,10 @@
 What was checked, how, and what came back. Tests with fixtures, runs against a
 real host and reviews are different things and are kept in separate sections.
 
-**[Section 6](#6-a-real-host-in-ci) is the current evidence**: a real host, set
-up and questioned by CI on every push. Sections 1 to 5 record the state on
-2026-11-19 and are kept as they were, with a note where section 6 changes them.
+**Sections [6](#6-a-real-host-in-ci) and [7](#7-third-review-before-102) are the current
+evidence**: a real host, set up and questioned by CI on every push, and what an
+outside review found after that. Sections 1 to 5 record the state on 2026-11-19 and
+are kept as they were, with a note where a later section changes them.
 
 | Field | Value |
 |---|---|
@@ -430,3 +431,50 @@ results including subtests, 0 failed, 0 skipped.
   runner. Its packets do go through WireGuard and the host's firewall, but never
   over a physical network.
 - **The macOS build.**
+
+## 7. Third review, before 1.0.2
+
+| Field | Value |
+|---|---|
+| Reviewer | Codex (OpenAI), model `gpt-6.3-astra`, reasoning effort high. A different provider from the author. It was asked to break the release and was not told what the author thought of it. |
+| When | 2026-12-26, in three rounds: the whole change (commit `ef51c50`), the repairs (`49e0042`), and the second repairs (`e51f74b`). |
+| What it did | Read the code, Tailscale's, ufw's and Docker's own sources, and the CI logs. It ran nothing and changed nothing. |
+| Its judgement | Hold, twice. ROUND3 |
+| Repaired by | Claude (Anthropic), who wrote the change. |
+
+| # | Finding | What it did | Repair |
+|---|---|---|---|
+| T1 | The suggested ACL rule named no protocol. | Asked about TCP, it let in UDP on that port as well. | The rule names the protocol. |
+| T2 | The suggested ufw rule named no source. | It let in every device the ACL lets in. | It names the peer asked about and this host's Tailscale address, and says how to widen it. |
+| T3 | A report with the wrong exit status, behind a login banner, cut short, or from an ssh that died was taken for "could not be asked". | With `--dial`, a port the host had just called blocked could come out as `reachable`, exit 0, from another machine's answer. | Any output that holds a report is an answer, and one that cannot be used is thrown away without a connection. |
+| T4 | A ufw rule on `tailscale+` was compared letter by letter. | A deny was passed over. | A trailing `+` is a prefix, as in iptables. |
+| T5 | A ufw rule with a bare IPv6 address was read as an IPv4 rule. | A deny for an IPv6 peer was passed over. | The family is read from the addresses too. |
+| T6 | A port published by Docker was said to bypass ufw for IPv6 as well. | Docker's proxy on the host usually answers IPv6, and ufw does see that. | For an IPv6 peer ufw's own rules are judged, and `unknown` is the answer when they do not allow the port. |
+| T7 | Quarantined peers, and a filter that tailnet lock rejects, were not considered. | `open` for a peer that cannot start a connection. | Quarantined peers are `blocked`; a rejected filter, and "every peer" when some are quarantined, are `unknown`. |
+| T8 | A filter entry without a protocol list was read as "matches nothing". | A changed format could have become "blocked". | The layer is `unknown`. |
+| T9 | A ufw profile called "Office ALLOW List" hid the action of its rule. | A deny was passed over. | Names are taken out before the action is looked for, and a line with two possible actions is not guessed at. |
+| T10 | A failed attempt from another address was held against the peer asked about. | `disagreement` without grounds. | It is `error`, and not counted. |
+| T11 | An older reachcheck on the host kept answering. | Its known mistakes stayed in the answers after the client was updated. | The host has to run the same version. |
+| T12 | The release workflow could write everywhere, and did more than its comment said. | Nothing yet; it had not been used. | Only the job that makes the draft can write. |
+
+Each has a test in `review3_test.go`, except T12. Those that a real host can show are
+checks in CI as well. There are now 55, all passing
+([run](https://github.com/Zacharon/reach-check/actions/runs/52024655208) of commit `e51f74b`).
+Section 6 lists the first 46. These are the nine that came after:
+
+| What was set up | Asked | Port | Verdict | Layers | Connection |
+|---|---|---|---|---|---|
+| the printed ACL rule lets in TCP only: UDP on the same port stays blocked | host, root | 9000 | `blocked`, exit 1, at `listener` | blocked, n/a, n/a, blocked | none made |
+| asked about another peer, and this one's attempt fails | check, root | 9000 | `blocked`, exit 1, at `tailscale_filter` | open, n/a, n/a, blocked | error, not counted |
+| the host reports a block, behind a banner and with exit 0, and `--dial` is given | check, root | 9000 | `undetermined`, exit 2 | unknown, unknown, unknown, unknown | none made |
+| the report says it is from an older reachcheck, and `--dial` is given | check, root | 8080 | `undetermined`, exit 2 | unknown, unknown, unknown, unknown | none made |
+| Docker publishes the port, ufw denies it, and the peer uses IPv6 | check, root | 8086 | `undetermined`, exit 2 | open, open, unknown, open | timeout |
+| the printed ufw rule is for one peer: another stays blocked | host, root | 8084 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, blocked | none made |
+| a ufw deny rule on `tailscale+`, with an allow after it | check, root | 8093 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, open | timeout |
+| a ufw deny rule for a profile called "Office ALLOW List", with an allow after it | check, root | 8094 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, open | timeout |
+| a ufw deny rule for one IPv6 address, which ufw lists without "(v6)", with an allow after it | check, root | 8090 | `undetermined`, exit 2 | open, n/a, unknown, open | timeout |
+
+OLDCODE
+
+Not shown on a real host: a quarantined peer and a filter rejected by tailnet lock.
+headscale has neither, so both rest on Tailscale's source and fixtures.
