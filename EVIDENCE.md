@@ -439,7 +439,7 @@ results including subtests, 0 failed, 0 skipped.
 | Reviewer | Codex (OpenAI), model `gpt-6.3-astra`, reasoning effort high. A different provider from the author. It was asked to break the release and was not told what the author thought of it. |
 | When | 2026-12-26, in three rounds: the whole change (commit `ef51c50`), the repairs (`49e0042`), and the second repairs (`e51f74b`). |
 | What it did | Read the code, Tailscale's, ufw's and Docker's own sources, and the CI logs. It ran nothing and changed nothing. |
-| Its judgement | Hold, twice. ROUND3 |
+| Its judgement | Hold, three times. The third was over one gap in the repair of T3, and it raised two smaller points. All three were answered in commit `8cb9a71`. **No second party has read that commit**: the reviewer could not be started again that day. |
 | Repaired by | Claude (Anthropic), who wrote the change. |
 
 | # | Finding | What it did | Repair |
@@ -459,7 +459,7 @@ results including subtests, 0 failed, 0 skipped.
 
 Each has a test in `review3_test.go`, except T12. Those that a real host can show are
 checks in CI as well. There are now 55, all passing
-([run](https://github.com/Zacharon/reach-check/actions/runs/52024655208) of commit `e51f74b`).
+([run](https://github.com/Zacharon/reach-check/actions/runs/52026402660) of commit `8cb9a71`).
 Section 6 lists the first 46. These are the nine that came after:
 
 | What was set up | Asked | Port | Verdict | Layers | Connection |
@@ -474,7 +474,11 @@ Section 6 lists the first 46. These are the nine that came after:
 | a ufw deny rule for a profile called "Office ALLOW List", with an allow after it | check, root | 8094 | `blocked`, exit 1, at `ufw` | open, n/a, blocked, open | timeout |
 | a ufw deny rule for one IPv6 address, which ufw lists without "(v6)", with an allow after it | check, root | 8090 | `undetermined`, exit 2 | open, n/a, unknown, open | timeout |
 
-OLDCODE
+The same checks were run once against the code as it was before these repairs
+([run](https://github.com/Zacharon/reach-check/actions/runs/52025440500)): eight of the
+nine fail there. The ninth, that the printed ufw rule is for one peer, says nothing about
+the old code, because the script looks for the rule in its new wording. In four of the
+eight the tool had said that nothing on the host was in the way, and the connection failed.
 
 Not shown on a real host: a quarantined peer and a filter rejected by tailnet lock.
 headscale has neither, so both rest on Tailscale's source and fixtures.
