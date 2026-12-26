@@ -69,6 +69,9 @@ var (
 	ufwRuleLine = regexp.MustCompile(`^(.+?)\s+(ALLOW|DENY|REJECT|LIMIT)(?:\s+(IN|OUT|FWD))?\s+(.+)$`)
 	ufwDefault  = regexp.MustCompile(`^Default:\s+(\w+)\s+\(incoming\)`)
 	ufwPortSpec = regexp.MustCompile(`^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp))?$`)
+	// The name of an application profile, which `ufw status verbose` prints
+	// after the ports the profile stands for: "22/tcp (OpenSSH)".
+	ufwAppName = regexp.MustCompile(`(\d(?:/(?:tcp|udp))?) \([A-Za-z0-9][\w .+-]*\)`)
 )
 
 // parseUfwStatus reads `ufw status verbose`:
@@ -80,11 +83,13 @@ var (
 //	--                         ------      ----
 //	22/tcp                     ALLOW IN    Anywhere
 //	8096/tcp on tailscale0     ALLOW IN    100.64.0.0/10
+//	80,443/tcp (Nginx Full)    ALLOW IN    Anywhere
 //	22/tcp (v6)                ALLOW IN    Anywhere (v6)
+//	22/tcp (OpenSSH (v6))      ALLOW IN    Anywhere (v6)
 //
-// A rule line whose columns are not understood (an application profile such as
-// "OpenSSH", for example) is kept and marked Unparsed, so the evaluation can
-// refuse to guess rather than skip it.
+// A rule line whose columns are not understood (a source port, for example) is
+// kept and marked Unparsed, so the evaluation can refuse to guess rather than
+// skip it.
 func parseUfwStatus(out string) (ufwStatus, error) {
 	var st ufwStatus
 	lines := strings.Split(out, "\n")
@@ -160,14 +165,14 @@ type ufwSide struct {
 
 // parseUfwSide reads one To or From column: "Anywhere", "8096/tcp",
 // "8000:8010/tcp", "80,443/tcp", "192.0.2.10", "192.0.2.0/24 22/tcp", each
-// optionally followed by "(v6)" and "on <iface>".
+// optionally followed by an application profile's name, "(v6)" and "on <iface>".
 func parseUfwSide(s string) (ufwSide, bool) {
 	var side ufwSide
 	if strings.Contains(s, "(v6)") {
 		side.v6 = true
 		s = strings.ReplaceAll(s, "(v6)", "")
 	}
-	f := strings.Fields(s)
+	f := strings.Fields(ufwAppName.ReplaceAllString(s, "$1"))
 	if n := len(f); n >= 3 && f[n-2] == "on" {
 		side.iface = f[n-1]
 		f = f[:n-2]
@@ -298,7 +303,7 @@ func ufwDecide(st ufwStatus, q query, target netip.Addr) ufwDecision {
 		if r.Action == "" || allows(r.Action) != (d.Outcome == "allow") {
 			why := "it depends on an address that is not known here"
 			if r.Unparsed {
-				why = "this tool does not understand it (an application profile, for example)"
+				why = "this tool does not understand it (it names a source port, for example)"
 			}
 			return ufwDecision{Outcome: "undecidable", Why: fmt.Sprintf("rule `%s` comes first and might match: %s", r.Raw, why)}
 		}

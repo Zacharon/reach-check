@@ -4,12 +4,66 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"testing"
 )
 
 // Regression tests for what the first runs against a real host in CI turned up
 // (EVIDENCE.md, section 6).
+
+// `ufw status verbose` prints a rule made from an application profile as its
+// ports followed by the profile's name. The parser knew only the bare name,
+// which that command never prints, so on any host set up with `ufw allow
+// OpenSSH` a port that ufw really blocked came out as unknown.
+func TestRealHostUfwApplicationProfile(t *testing.T) {
+	status := cmdResult{Out: fixture(t, "ufw_app_profile_verbose.txt")}
+	st, err := parseUfwStatus(status.Out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Rules) != 7 {
+		t.Fatalf("parsed %d rules, want 7", len(st.Rules))
+	}
+	for _, r := range st.Rules {
+		if r.Unparsed || r.Proto != "tcp" || len(r.Ports) == 0 {
+			t.Errorf("rule not understood: %+v", r)
+		}
+	}
+	if r := st.Rules[1]; !inRanges(r.Ports, 80) || !inRanges(r.Ports, 443) || inRanges(r.Ports, 22) || r.V6 {
+		t.Errorf("a profile with two ports parsed as %+v", r)
+	}
+	if r := st.Rules[2]; r.Dst != netip.MustParsePrefix("192.0.2.10/32") || !inRanges(r.Ports, 7200) {
+		t.Errorf("a profile with a destination address parsed as %+v", r)
+	}
+	if r := st.Rules[3]; r.Iface != "tailscale0" || !inRanges(r.Ports, 8096) {
+		t.Errorf("a profile on one interface parsed as %+v", r)
+	}
+	for i, port := range map[int]int{4: 22, 5: 443, 6: 8096} {
+		if r := st.Rules[i]; !r.V6 || !inRanges(r.Ports, port) {
+			t.Errorf("an IPv6 profile rule parsed as %+v", r)
+		}
+	}
+
+	// A port no rule covers is blocked, and one a profile covers is open.
+	in := ufwInput{Status: status, IptInput: cmdResult{Out: fixture(t, "iptables_input_no_ts.txt")}}
+	l := evalUfw(in, ask(4000), hostV4, false, netfilterOn, true)
+	wantState(t, l, StateBlocked)
+	if l.Fix != "sudo ufw allow in on tailscale0 to any port 4000 proto tcp" {
+		t.Errorf("fix = %q", l.Fix)
+	}
+	l = evalUfw(in, ask(443), hostV4, false, netfilterOn, true)
+	wantState(t, l, StateOpen)
+	wantContains(t, l.Summary, "80,443/tcp (Nginx Full)")
+
+	// Only a name that follows a port is dropped. Anything else in brackets
+	// still makes the rule one this tool does not understand.
+	for _, line := range []string{"Anywhere (OpenSSH) ALLOW IN Anywhere", "(OpenSSH) ALLOW IN Anywhere", "22/tcp (a;b) ALLOW IN Anywhere"} {
+		if r := parseUfwRule(line); !r.Unparsed {
+			t.Errorf("%q was read as %+v", line, r)
+		}
+	}
+}
 
 // After an ACL change, Tailscale 1.100 and later enforce the new filter while
 // debug-packet-filter-matches can still return the old one. The tool read that
