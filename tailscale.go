@@ -273,8 +273,10 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	var sources []netip.Prefix
 	byCapability := false
 	for _, m := range matches {
-		// Tailscale's rule: an empty protocol list means TCP, UDP and ICMP.
-		if len(m.IPProto) > 0 && !containsInt(m.IPProto, protoNum) {
+		// An entry whose protocol list is empty matches nothing. A policy rule
+		// that names no protocol does not arrive here as an empty list:
+		// tailscaled has written out the protocols it stands for by then.
+		if !containsInt(m.IPProto, protoNum) {
 			continue
 		}
 		hits := false

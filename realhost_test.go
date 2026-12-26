@@ -129,6 +129,27 @@ func TestRealHostFixNamesTheControlServer(t *testing.T) {
 	}
 }
 
+// An entry with no protocols matches nothing: Tailscale's filter says so
+// (wgengine/filter/filtertype, Match.IPProto), and on the real host a policy
+// rule that named no protocol arrived with them written out, as here. It was
+// read as "TCP and UDP", which could call a closed port open.
+func TestRealHostEmptyProtocolListMatchesNothing(t *testing.T) {
+	in := tsGood(t)
+	entry := func(proto string) apiResult {
+		return ok(`[{` + proto + `"Srcs":["100.64.0.2/32"],"Dsts":[{"Net":"100.64.0.1/32","Ports":{"First":1000,"Last":2000}}]}]`)
+	}
+	for _, proto := range []string{"tcp", "udp"} {
+		q := ask(1500)
+		q.Proto = proto
+		in.Matches = entry(`"IPProto":[6,17,1,58],`)
+		wantState(t, evalFilter(in, q, hostV4), StateOpen)
+		for _, empty := range []string{`"IPProto":[],`, `"IPProto":null,`, ``} {
+			in.Matches = entry(empty)
+			wantState(t, evalFilter(in, q, hostV4), StateBlocked)
+		}
+	}
+}
+
 // After an ACL change, Tailscale 1.100 and later enforce the new filter while
 // debug-packet-filter-matches can still return the old one. The tool read that
 // endpoint, so it could go on calling a port blocked after the very fix it had
