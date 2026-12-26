@@ -5,7 +5,10 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -200,5 +203,48 @@ func TestRealHostFilterIsTheOneBeingEnforced(t *testing.T) {
 			wantState(t, evalFilter(in, ask(22), hostV4), c.port22)
 			wantState(t, evalFilter(in, ask(9000), hostV4), c.port9000)
 		})
+	}
+}
+
+// Installed on the PATH, as the README's install line does it, reachcheck was
+// not found by check: it looked in one folder in the ssh user's home only.
+func TestRealHostCheckFindsReachcheckOnThePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the command is for the host's POSIX shell")
+	}
+	home, onPath := t.TempDir(), t.TempDir()
+	install := func(path, says string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+says+" \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// What sshd does with it: hand the line to the user's shell, at home.
+	run := func(remoteBin string) string {
+		t.Helper()
+		cmd := exec.Command("/bin/sh", "-c", remoteCommand(remoteBin, []string{"host", "8080", "it's"}))
+		cmd.Dir = home
+		cmd.Env = []string{"PATH=" + onPath + ":/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	install(filepath.Join(onPath, "reachcheck"), "path")
+	if got := run(""); got != "path host 8080 it's" {
+		t.Errorf("installed on the PATH: got %q", got)
+	}
+	install(filepath.Join(home, remoteFolder), "home")
+	if got := run(""); got != "home host 8080 it's" {
+		t.Errorf("a copy in the home folder should be preferred: got %q", got)
+	}
+	install(filepath.Join(home, "my bin", "rc"), "named")
+	if got := run("my bin/rc"); got != "named host 8080 it's" {
+		t.Errorf("--remote-bin: got %q", got)
 	}
 }
