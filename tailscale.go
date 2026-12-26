@@ -15,9 +15,10 @@ import (
 //
 // Source: tailscaled's LocalAPI on its Unix socket. Three reads:
 //
-//	/localapi/v0/status?peers=false          BackendState, Self.TailscaleIPs
+//	/localapi/v0/status?peers=false          BackendState, Self.TailscaleIPs, Health
 //	/localapi/v0/prefs                       ShieldsUp, NetfilterMode
-//	/localapi/v0/debug?action=current-netmap PacketFilter, the filter the node is enforcing
+//	/localapi/v0/debug?action=current-netmap PacketFilter, the filter the node is enforcing,
+//	                                         and which peers are quarantined
 //
 // The filter is a list of matches. A packet is accepted when one match has its
 // protocol, a source prefix containing its source, and a destination whose
@@ -54,10 +55,15 @@ type tsInput struct {
 	Status  apiResult
 	Prefs   apiResult
 	Matches apiResult
+	// Addresses of the peers Tailscale does not let start a connection to this
+	// node, whatever the filter says. A device shared in from another tailnet
+	// is one.
+	Quarantined []netip.Prefix
 }
 
 type tsStatus struct {
 	BackendState string
+	Health       []string // warnings, as `tailscale status` prints them
 	Self         struct {
 		TailscaleIPs []string
 		PeerAPIURL   []string // tailscaled's own peer-to-peer service, e.g. "http://100.64.0.1:50001"
@@ -114,9 +120,9 @@ type tsMatch struct {
 }
 
 // parseMatches reads the packet filter. It insists on the shape it knows: a
-// list, each entry with its "Srcs" and "Dsts" keys, each destination with both
-// port bounds in range. Anything else is an error, because an entry read as
-// empty would look like "no rule", and a missing bound would widen a rule.
+// list, each entry with its "IPProto", "Srcs" and "Dsts" keys, each destination
+// with both port bounds in range. Anything else is an error, because an entry
+// read as empty would look like "no rule", and a missing bound would widen a rule.
 func parseMatches(body []byte) ([]tsMatch, error) {
 	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
 		return nil, fmt.Errorf("expected a list of matches, got: %s", firstLine(string(body)))
@@ -126,10 +132,13 @@ func parseMatches(body []byte) ([]tsMatch, error) {
 		return nil, err
 	}
 	for i, m := range keys {
-		for _, k := range []string{"Srcs", "Dsts"} {
+		for _, k := range []string{"IPProto", "Srcs", "Dsts"} {
 			if _, ok := m[k]; !ok {
 				return nil, fmt.Errorf("match %d has no %q field", i, k)
 			}
+		}
+		if string(m["IPProto"]) == "null" {
+			return nil, fmt.Errorf("match %d has no protocol list", i)
 		}
 	}
 	var matches []tsMatch
@@ -256,6 +265,18 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 		return l
 	}
 
+	// Tailscale throws the whole filter away, and refuses every connection, when
+	// the control server sends one that breaks tailnet lock. The rules it holds
+	// are then not the rules it enforces.
+	for _, h := range st.Health {
+		if strings.Contains(strings.ToLower(h), "invalid packet filter") {
+			return unknownLayer(LayerFilter,
+				"Tailscale says it was sent an invalid packet filter, so the rules it holds are not the ones it enforces.",
+				"tailscaled's own health warning: "+firstLine(h),
+				"Look at the warnings in `tailscale status`, and at `tailscale lock status`. An ACL rule for this port does not settle this.")
+		}
+	}
+
 	const filterHelp = "Run as root or as the Tailscale operator user. To look yourself: tailscale debug netmap (the PacketFilter section)"
 	if p := in.Matches.problem(); p != "" {
 		return unknownLayer(LayerFilter, "The node's packet filter could not be read.", "reading the packet filter from tailscaled failed: "+p, filterHelp)
@@ -310,8 +331,8 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	}
 
 	fix := func(src string) string {
-		return fmt.Sprintf("%s. Add a rule that lets the client reach this host on %s port %d, for example {\"action\": \"accept\", \"src\": [\"%s\"], \"dst\": [\"%s:%d\"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.",
-			prefs.policyPlace(), q.Proto, q.Port, src, target, q.Port)
+		return fmt.Sprintf("%s. Add a rule that lets the client reach this host on %s port %d, for example {\"action\": \"accept\", \"proto\": \"%s\", \"src\": [\"%s\"], \"dst\": [\"%s:%d\"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.",
+			prefs.policyPlace(), q.Proto, q.Port, q.Proto, src, target, q.Port)
 	}
 	// A port with no rule in the list is blocked, with one known exception:
 	// tailscaled's own PeerAPI port, which the list does not govern.
@@ -326,6 +347,14 @@ func evalFilter(in tsInput, q query, target netip.Addr) Layer {
 	capHelp := "Review the policy. " + prefs.policyPlace()
 
 	if q.From.IsValid() {
+		for _, pfx := range in.Quarantined {
+			if pfx.Contains(q.From) {
+				l.State = StateBlocked
+				l.Summary = fmt.Sprintf("Tailscale quarantines %s: that device may answer connections from this tailnet but not start one, whatever the ACL says.", q.From)
+				l.Fix = "No ACL rule changes this. Tailscale quarantines a device that was shared into this tailnet from another one. Share this host with that device's owner as well (admin console, Machines, Share), or connect from this side instead: https://tailscale.com/kb/1084/sharing"
+				return l
+			}
+		}
 		for _, pfx := range sources {
 			if pfx.Contains(q.From) {
 				l.State = StateOpen

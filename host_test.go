@@ -144,6 +144,10 @@ func TestGoldenJSON(t *testing.T) {
 	}
 	for name, r := range cases {
 		t.Run(name, func(t *testing.T) {
+			if r.Host.Version != version {
+				t.Errorf("the report says version %q, want %q", r.Host.Version, version)
+			}
+			r.Host.Version = "1.2.3" // so that a release leaves these files alone
 			var buf bytes.Buffer
 			if err := renderJSON(&buf, r); err != nil {
 				t.Fatal(err)
@@ -189,7 +193,7 @@ func assertShape(t *testing.T, data []byte) {
 			t.Fatalf("%s: %v", raw, err)
 		}
 	}
-	wantKeys(t, "host", host, "tailscale_ips", "dial_target", "root")
+	wantKeys(t, "host", host, "tailscale_ips", "dial_target", "root", "version")
 	wantKeys(t, "dial", dial, "state", "target", "local_addr", "elapsed_ms", "summary")
 	wantKeys(t, "verdict", verdict, "result", "exit_code", "blocking_layer", "summary", "fix", "unknown_layers", "notes")
 	if len(ls) != 4 {

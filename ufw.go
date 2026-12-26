@@ -151,7 +151,8 @@ func parseUfwRule(line string) ufwRule {
 		r.Unparsed = true
 		return r
 	}
-	r.V6 = to.v6 || from.v6
+	// ufw prints "(v6)" only where the family is not plain from an address.
+	r.V6 = to.v6 || from.v6 || to.addr.Addr().Is6() || from.addr.Addr().Is6()
 	r.Iface, r.Ports, r.Proto, r.Dst, r.Src = to.iface, to.ports, to.proto, to.addr, from.addr
 	return r
 }
@@ -252,7 +253,7 @@ func ufwDecide(st ufwStatus, q query, target netip.Addr) ufwDecision {
 			maybe = append(maybe, r)
 			continue
 		}
-		if r.V6 != q.wantV6() || (r.Iface != "" && r.Iface != q.Iface) || (r.Proto != "" && r.Proto != q.Proto) {
+		if r.V6 != q.wantV6() || !ifaceCovers(r.Iface, q.Iface) || (r.Proto != "" && r.Proto != q.Proto) {
 			continue
 		}
 		if r.Ports != nil && !inRanges(r.Ports, q.Port) {
@@ -310,6 +311,16 @@ func ufwDecide(st ufwStatus, q query, target netip.Addr) ufwDecision {
 		}
 	}
 	return d
+}
+
+// ifaceCovers reports whether a rule for the interface rule applies to name. No
+// interface means every one, and a trailing "+" means every interface whose name
+// starts with what is before it, as in iptables.
+func ifaceCovers(rule, name string) bool {
+	if prefix, ok := strings.CutSuffix(rule, "+"); ok {
+		return strings.HasPrefix(name, prefix)
+	}
+	return rule == "" || rule == name
 }
 
 func inRanges(rs []portRange, port int) bool {
@@ -462,7 +473,10 @@ func errText(r cmdResult) string {
 func evalUfw(in ufwInput, q query, target netip.Addr, dockerPublishes bool, netfilterMode int, netfilterKnown bool) Layer {
 	l := Layer{Name: LayerUfw, Details: []string{}}
 
-	if dockerPublishes {
+	// For IPv6 Docker often does something else: without an IPv6 address in the
+	// container, a proxy of Docker's on the host takes the connection, and that
+	// is traffic ufw does see. So IPv6 is judged by ufw's own rules below.
+	if dockerPublishes && !q.wantV6() {
 		l.State = StateNotApplicable
 		l.Summary = "Not in the path: this port is published by Docker, and Docker-published ports bypass ufw."
 		l.Details = append(l.Details,
@@ -521,6 +535,9 @@ func evalUfw(in ufwInput, q query, target netip.Addr, dockerPublishes bool, netf
 
 	var bypass, verified bool
 	why := "the IPv6 ruleset (ip6tables) is not inspected by this tool"
+	if dockerPublishes {
+		why += ", nor whether Docker forwards this port's IPv6 traffic past ufw or answers it with a proxy on the host, which ufw does see"
+	}
 	if !q.wantV6() {
 		bypass, verified, why = tsAcceptsFirst(in.IptInput, in.IptTS, q.Iface)
 	}
@@ -558,11 +575,16 @@ func evalUfw(in ufwInput, q query, target netip.Addr, dockerPublishes bool, netf
 		l.State = StateBlocked
 		l.Summary = said + ", and ufw does see this traffic."
 		l.Details = append(l.Details, "Read from the live ruleset: "+why+".")
-		rule := fmt.Sprintf("allow in on %s to any port %d proto %s", q.Iface, q.Port, q.Proto)
+		from, scope := "", "this lets in every device your ACL lets in; name one with --from to get a rule for it alone"
+		if q.From.IsValid() {
+			from = "from " + q.From.String() + " "
+			scope = "for every device your ACL lets in, leave out \"" + strings.TrimSpace(from) + "\""
+		}
+		rule := fmt.Sprintf("allow in on %s %sto any port %d proto %s", q.Iface, from, q.Port, q.Proto)
 		if d.ByRule {
-			l.Fix = "An earlier deny rule wins over a later allow, so put the allow first: sudo ufw insert 1 " + rule + " (or remove the deny: sudo ufw status numbered, then sudo ufw delete <number>)."
+			l.Fix = "An earlier deny rule wins over a later allow, so put the allow first: sudo ufw insert 1 " + rule + " (" + scope + "). Or remove the deny: sudo ufw status numbered, then sudo ufw delete <number>."
 		} else {
-			l.Fix = "sudo ufw " + rule
+			l.Fix = "sudo ufw " + rule + " (" + scope + ")"
 		}
 	}
 	return l

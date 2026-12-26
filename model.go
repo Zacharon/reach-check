@@ -49,7 +49,7 @@ const (
 	DialConnected = "connected" // the TCP handshake completed
 	DialRefused   = "refused"   // the connection was actively refused
 	DialTimeout   = "timeout"   // no answer within the timeout
-	DialError     = "error"     // the attempt failed in a way that says nothing about the port
+	DialError     = "error"     // the attempt failed in a way that says nothing about the port, or about the peer in question
 	DialMismatch  = "mismatch"  // a connection was made, but not along the path the layers describe; not counted
 	DialNotRun    = "not_run"   // no attempt was made
 )
@@ -58,7 +58,7 @@ const (
 type Dial struct {
 	State     string `json:"state"`
 	Target    string `json:"target"`     // address:port that was dialed, or ""
-	LocalAddr string `json:"local_addr"` // source address the connection used, when connected
+	LocalAddr string `json:"local_addr"` // source address of the attempt, or "" when none was made or it is not known
 	ElapsedMS int64  `json:"elapsed_ms"`
 	Summary   string `json:"summary"`
 }
@@ -94,6 +94,7 @@ type HostInfo struct {
 	TailscaleIPs []string `json:"tailscale_ips"`
 	DialTarget   string   `json:"dial_target"` // the host address the layers were evaluated for, or ""
 	Root         bool     `json:"root"`        // whether the host inspection ran as root
+	Version      string   `json:"version"`     // the reachcheck that inspected the host, or "" when none did
 }
 
 // Report is the whole answer. It is exactly what --json prints.

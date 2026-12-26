@@ -53,9 +53,7 @@ func TestRealHostUfwApplicationProfile(t *testing.T) {
 	in := ufwInput{Status: status, IptInput: cmdResult{Out: fixture(t, "iptables_input_no_ts.txt")}}
 	l := evalUfw(in, ask(4000), hostV4, false, netfilterOn, true)
 	wantState(t, l, StateBlocked)
-	if l.Fix != "sudo ufw allow in on tailscale0 to any port 4000 proto tcp" {
-		t.Errorf("fix = %q", l.Fix)
-	}
+	wantContains(t, l.Fix, "sudo ufw allow in on tailscale0 from 100.64.0.2 to any port 4000 proto tcp")
 	l = evalUfw(in, ask(443), hostV4, false, netfilterOn, true)
 	wantState(t, l, StateOpen)
 	wantContains(t, l.Summary, "80,443/tcp (Nginx Full)")
@@ -120,7 +118,7 @@ func TestRealHostFixNamesTheControlServer(t *testing.T) {
 	l := evalFilter(in, ask(9000), hostV4)
 	wantState(t, l, StateBlocked)
 	wantContains(t, l.Fix, "https://headscale.example.com")
-	wantContains(t, l.Fix, `{"action": "accept", "src": ["100.64.0.2"], "dst": ["100.64.0.1:9000"]}`)
+	wantContains(t, l.Fix, `{"action": "accept", "proto": "tcp", "src": ["100.64.0.2"], "dst": ["100.64.0.1:9000"]}`)
 	if strings.Contains(l.Fix, "login.tailscale.com") {
 		t.Errorf("the fix sends the reader to the wrong console: %s", l.Fix)
 	}
@@ -146,9 +144,13 @@ func TestRealHostEmptyProtocolListMatchesNothing(t *testing.T) {
 		q.Proto = proto
 		in.Matches = entry(`"IPProto":[6,17,1,58],`)
 		wantState(t, evalFilter(in, q, hostV4), StateOpen)
-		for _, empty := range []string{`"IPProto":[],`, `"IPProto":null,`, ``} {
-			in.Matches = entry(empty)
-			wantState(t, evalFilter(in, q, hostV4), StateBlocked)
+		in.Matches = entry(`"IPProto":[],`)
+		wantState(t, evalFilter(in, q, hostV4), StateBlocked)
+		// No list at all is not a shape Tailscale writes, so nothing is
+		// concluded from it.
+		for _, missing := range []string{`"IPProto":null,`, ``} {
+			in.Matches = entry(missing)
+			wantState(t, evalFilter(in, q, hostV4), StateUnknown)
 		}
 	}
 }
@@ -199,7 +201,7 @@ func TestRealHostFilterIsTheOneBeingEnforced(t *testing.T) {
 			defer srv.Close()
 
 			in := tsGood(t)
-			in.Matches = readFilter(sock)
+			in.Matches, in.Quarantined = readFilter(sock)
 			wantState(t, evalFilter(in, ask(22), hostV4), c.port22)
 			wantState(t, evalFilter(in, ask(9000), hostV4), c.port9000)
 		})

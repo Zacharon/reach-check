@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,7 +61,7 @@ func collectHost(q query) hostInputs {
 
 	in.TS.Status = unixGet(tsSock, localAPI+"status?peers=false")
 	in.TS.Prefs = unixGet(tsSock, localAPI+"prefs")
-	in.TS.Matches = readFilter(tsSock)
+	in.TS.Matches, in.TS.Quarantined = readFilter(tsSock)
 
 	in.Ufw.Status = runCmd("ufw", "status", "verbose")
 	// The netfilter ruleset only matters, and is only read, when ufw is active.
@@ -96,7 +97,7 @@ func buildHostReport(in hostInputs, q query) Report {
 	listener := evalListener(in.SS.Out, cmdError(in.SS), q, target, docker, stoppedContainers(in.Docker))
 	in.Ufw.TSStopped = !tsRunning(in.TS)
 	ufw := evalUfw(in.Ufw, q, target, dockerPublishes, mode, modeKnown)
-	if docker.State == StateBlocked {
+	if docker.State == StateBlocked && !q.wantV6() {
 		// The bypass is a fact about a publication that reaches the address.
 		// This one does not, so say what is actually the case.
 		ufw.Summary = "Not evaluated as a blocker: Docker publishes this port, but not on this host's Tailscale address (see the Docker layer), so as things stand nothing serves the port there for ufw to decide about."
@@ -109,7 +110,7 @@ func buildHostReport(in hostInputs, q query) Report {
 		Mode:          "host",
 		Port:          q.Port,
 		Proto:         q.Proto,
-		Host:          HostInfo{TailscaleIPs: []string{}, Root: in.Root},
+		Host:          HostInfo{TailscaleIPs: []string{}, Root: in.Root, Version: version},
 		Layers:        []Layer{listener, docker, ufw, filter},
 		Dial: Dial{
 			State:   DialNotRun,
@@ -162,30 +163,44 @@ func runCmd(name string, args ...string) cmdResult {
 }
 
 // readFilter gets the packet filter tailscaled is enforcing, as a list of
-// matches. Nothing else in the netmap it comes with is looked at.
+// matches, and the addresses of the peers it quarantines. Nothing else in the
+// netmap they come with is looked at.
 //
 // debug-packet-filter-matches is the obvious place to ask, and the wrong one.
 // Since Tailscale 1.100 a changed ACL updates the filter without updating what
 // that endpoint returns, which can stay the filter from before the change.
 // Releases that do not know current-netmap (before 1.98) do not have that gap.
-func readFilter(sock string) apiResult {
+// Which peers those releases quarantine is not read.
+func readFilter(sock string) (apiResult, []netip.Prefix) {
 	// Tailscale's debug requests are all POSTs. This one only reads.
 	r := unixDo(http.MethodPost, sock, localAPI+"debug?action=current-netmap")
 	if r.Err == nil && r.Code == http.StatusBadRequest && bytes.Contains(r.Body, []byte("unknown action")) {
-		return unixGet(sock, localAPI+"debug-packet-filter-matches")
+		return unixGet(sock, localAPI+"debug-packet-filter-matches"), nil
 	}
 	if r.problem() != "" {
-		return r
+		return r, nil
 	}
-	var netmap struct{ PacketFilter json.RawMessage }
+	var netmap struct {
+		PacketFilter json.RawMessage
+		Peers        []struct {
+			Addresses []netip.Prefix
+			IsJailed  bool // Tailscale's name for quarantined in its source
+		}
+	}
 	if err := json.Unmarshal(r.Body, &netmap); err != nil {
-		return apiResult{Err: fmt.Errorf("unexpected netmap: %w", err)}
+		return apiResult{Err: fmt.Errorf("unexpected netmap: %w", err)}, nil
 	}
 	if netmap.PacketFilter == nil {
-		return apiResult{Err: errors.New("the netmap has no PacketFilter field")}
+		return apiResult{Err: errors.New("the netmap has no PacketFilter field")}, nil
+	}
+	var quarantined []netip.Prefix
+	for _, p := range netmap.Peers {
+		if p.IsJailed {
+			quarantined = append(quarantined, p.Addresses...)
+		}
 	}
 	r.Body = netmap.PacketFilter
-	return r
+	return r, quarantined
 }
 
 // unixGet performs one HTTP GET over a Unix socket.

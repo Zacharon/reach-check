@@ -172,6 +172,9 @@ func evalDocker(in dockerInput, q query, target netip.Addr, hostSocketCovers boo
 		}
 	}
 	bypass := "Docker-published ports bypass ufw: Docker's own NAT rules carry the traffic, so ufw allow and deny rules for this port have no effect. This is Docker's default behaviour and was not read from the ruleset."
+	if q.wantV6() {
+		bypass = "Whether ufw applies to this port's IPv6 traffic was not read. Docker forwards it past ufw when the container has an IPv6 address. Otherwise a proxy of Docker's on the host answers, and ufw's rules do apply."
+	}
 
 	switch {
 	case reachable:

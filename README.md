@@ -25,13 +25,13 @@ reachcheck: TCP port 9000 on root@myhost (100.64.0.1), asked for peer 100.64.0.2
        - ufw's own rules would deny TCP port 9000 in on tailscale0 (no rule matches, and the default incoming policy is deny), but those rules are never consulted for this traffic.
        - Read from the live ruleset: the first rule of INPUT jumps to ts-input, ahead of ufw's chains, and ts-input has `-i tailscale0 -j ACCEPT`.
   4. Tailscale filter   BLOCKED  The packet filter has no rule accepting TCP port 9000 from 100.64.0.2. Tailscale drops the connection before it reaches the host's network stack.
-       Fix: The access policy on this tailnet's control server, https://172.17.0.1:8443 (with headscale: edit the policy file and reload headscale). Add a rule that lets the client reach this host on tcp port 9000, for example {"action": "accept", "src": ["100.64.0.2"], "dst": ["100.64.0.1:9000"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.
+       Fix: The access policy on this tailnet's control server, https://172.17.0.1:8443 (with headscale: edit the policy file and reload headscale). Add a rule that lets the client reach this host on tcp port 9000, for example {"action": "accept", "proto": "tcp", "src": ["100.64.0.2"], "dst": ["100.64.0.1:9000"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.
        - No peer at all is allowed to reach TCP port 9000 on this node.
   5. Real connection    TIMEOUT  Connection to 100.64.0.1:9000 got no answer within 5s.
 
 VERDICT: BLOCKED
   Blocked at the Tailscale packet filter (ACL). The packet filter has no rule accepting TCP port 9000 from 100.64.0.2. Tailscale drops the connection before it reaches the host's network stack.
-  Fix: The access policy on this tailnet's control server, https://172.17.0.1:8443 (with headscale: edit the policy file and reload headscale). Add a rule that lets the client reach this host on tcp port 9000, for example {"action": "accept", "src": ["100.64.0.2"], "dst": ["100.64.0.1:9000"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.
+  Fix: The access policy on this tailnet's control server, https://172.17.0.1:8443 (with headscale: edit the policy file and reload headscale). Add a rule that lets the client reach this host on tcp port 9000, for example {"action": "accept", "proto": "tcp", "src": ["100.64.0.2"], "dst": ["100.64.0.1:9000"]} (use the tag, user or host alias your policy normally uses in place of the addresses). Save it; the node gets the new filter within seconds. Then run this again.
   - The real connection attempt failed too, which fits: Connection to 100.64.0.1:9000 got no answer within 5s. That does not by itself prove this layer is the cause.
   (exit code 1)
 ```
@@ -121,14 +121,15 @@ prints either report as data.
 
 On the host, `check` runs `~/reachcheck/reachcheck` of the ssh user if that
 exists, and otherwise the `reachcheck` on the PATH. `--remote-bin` names another
-place. Up to v1.0.1 it does not look on the PATH; pass `--remote-bin reachcheck`
-there.
+place. Both machines need the same version: what another version says is thrown
+away, because the mistakes fixed since would be in it.
 
 `check` finds your client's own Tailscale address and asks the host about that
 peer. Pass `--from <ip>` if detection fails. It then connects to the host's own
 Tailscale address, as the host reported it. A connection only counts if it
 leaves your machine from that same client address; one that took another route
-(over the LAN, say) is shown as `mismatch` and not counted. If the client's
+(over the LAN, say) is shown as `mismatch` and not counted. A failed attempt from
+another address is shown as `error` and not counted either. If the client's
 address is not detected and you give no `--from`, no connection is counted at
 all, because the layers were not evaluated for any one peer.
 
@@ -200,7 +201,8 @@ present, lists are never `null`, and unused strings are `""`.
   "host": {
     "tailscale_ips": ["100.64.0.1", "fd7a:115c:a1e0::1"],
     "dial_target": "100.64.0.1", // host address the layers were evaluated for, or ""
-    "root": false                // whether the host inspection ran as root
+    "root": false,               // whether the host inspection ran as root
+    "version": "1.0.2"           // the reachcheck that inspected the host, or ""
   },
   "layers": [                   // always four, in this order:
     {                           // listener, docker, ufw, tailscale_filter
@@ -216,7 +218,7 @@ present, lists are never `null`, and unused strings are `""`.
   "dial": {
     "state": "connected",       // connected | refused | timeout | error | mismatch | not_run
     "target": "100.64.0.1:8080",
-    "local_addr": "100.64.0.2", // source address used, when connected
+    "local_addr": "100.64.0.2", // source address of the attempt, when known
     "elapsed_ms": 5,
     "summary": "one sentence"
   },
@@ -233,19 +235,20 @@ present, lists are never `null`, and unused strings are `""`.
 ```
 
 `refused` and `timeout` both mean the connection failed. `error` means the
-attempt failed for a reason that says nothing about the port (no route, for
-example). `mismatch` means a connection succeeded but cannot be tied to the
+attempt failed in a way that says nothing about the port (no route, for example)
+or about the peer (it left from another address). `mismatch` means a connection succeeded but cannot be tied to the
 path the layers describe: it left the client from an address other than
 `from`, or `from` is empty. The verdict treats `error` and `mismatch` like
 `not_run`.
 
 In `check` mode the client validates the host's report before using it: same
-schema version; same port, protocol and peer as were asked; four layers in
+version of reachcheck and of the schema; same port, protocol and peer as were asked; four layers in
 order with known states; a `fix` on blocked layers and on no others; an exit
 status that matches the report; a verdict that is the one those layers give
 (the client works it out again); and a `dial_target` that is one of the host's
 own Tailscale addresses. A report that fails any of these is discarded, all
-four layers become `unknown`, and no connection is attempted.
+four layers become `unknown`, and no connection is attempted, with or without
+`--dial`.
 
 Three files under `testdata/` (`golden_*.json`) pin this shape byte for byte.
 
@@ -259,6 +262,12 @@ the ruleset, and it does not hold on a host where Docker runs with its iptables
 management turned off. In CI a published port with a `ufw deny` rule on it
 answers over the tailnet, with Tailscale's own chains switched off so that they
 cannot be the reason.
+
+That is IPv4. Docker forwards IPv6 past ufw only to a container that has an IPv6
+address, and on its default networks none has. A proxy of Docker's on the host
+then takes the connection, and ufw does see that: in CI the same `ufw deny` rule
+stops an IPv6 peer. So for an IPv6 peer layer 3 goes by ufw's own rules, and is
+`unknown` when they do not allow the port.
 
 When a container publishes the port somewhere else only (on loopback, say) and
 nothing else serves it, the Docker layer is `blocked`. Layer 3 is still
@@ -307,10 +316,10 @@ run on the CI host and what came back, and a summary of the rest.
   `main`. A GitHub-hosted Ubuntu 24.04 machine with ufw on, Docker, and Tailscale
   1.106.6, on a two-node tailnet run by headscale 0.29.9. ufw and Docker are the
   runner image's own, 0.36.2 and 28.0.4 when this was written. The client is the
-  second node. Every connection is made twice, by `reachcheck` and by `curl`, and
-  the two have to agree. For each kind of block the job also applies the fix the
-  tool printed and checks that the port then answers. [`e2e/`](e2e) has the
-  scripts.
+  second node. Every attempt that connects, is refused or times out is made a
+  second time with `curl`, and the two have to agree. Where the tool prints a
+  command, an ACL rule or a port mapping, the job applies that text and checks
+  that the port then answers. [`e2e/`](e2e) has the scripts.
 - **Owner's host**: one run by hand on 2026-11-19, against a Linux host
   (Tailscale 1.104.7, Docker, ufw active, no root) from a Windows client.
 - **Fixtures**: `go test` with the synthetic files in `testdata/`.
@@ -323,7 +332,9 @@ run on the CI host and what came back, and a summary of the rest.
 | Docker: userland proxy off | yes | no | yes |
 | ufw: `unknown` without root, with the reason and the sudo command | yes | yes | yes |
 | ufw: denied by default policy, denied by a rule, allowed by a rule, `LIMIT`, application profile | yes | no | yes |
-| ufw: allowed by default policy; rules for a source or destination address, a port range or a port list | **no** | no | yes |
+| ufw: a rule for a source address, a rule for `tailscale+` | yes | no | yes |
+| ufw: allowed by default policy; rules for a destination address, a port range or a port list | **no** | no | yes |
+| ufw: an IPv6 peer, denied by its address or in front of Docker's proxy, is never called open | yes | no | yes |
 | ufw: bypassed by Tailscale's chain, bypassed by Docker | yes | no | yes |
 | ufw: a hand-written rule with a quoted comment ahead of Tailscale's chain is `unknown` | yes | no | yes |
 | ufw: a conditional jump to Tailscale's chain is `unknown` | **no** | no | yes |
@@ -331,16 +342,16 @@ run on the CI host and what came back, and a summary of the rest.
 | Tailscale filter: follows an ACL change, access given and access taken away | yes | no | yes |
 | Tailscale filter: read from a release before 1.98, which is asked another way | once, with 1.96.4 | no | yes |
 | Tailscale filter: unreadable (HTTP 403), shields-up, Tailscale stopped, tailscaled not running | yes | no | yes |
-| Tailscale filter: rules by node capability | **no** | no | yes |
+| Tailscale filter: rules by node capability, a quarantined peer, a filter that tailnet lock rejects | **no** | no | yes |
 | Real connection: connected, refused, timeout | yes | yes | yes |
 | Every verdict, with its exit code | yes | yes | yes |
 | Verdict `disagreement`: every layer open, connection fails | yes | no | yes |
 | Verdict `disagreement`: a layer blocks, connection succeeds | **no** | once, see above | yes |
 | IPv6 peer; UDP (layers only) | one case each | one case each | yes |
 | The host cannot be asked: ssh fails, or there is no `reachcheck` on it | yes | yes | yes |
-| A host report that answers a different question is rejected, and `--dial` is not used then | yes | no | yes |
+| A host report is rejected, and `--dial` is not used then: it answers a different question, comes with the wrong exit status, or is from another version | yes | no | yes |
 | A host report that is inconsistent with itself is rejected | **no** | no | yes |
-| A connection from another address than the peer asked about is not counted (`mismatch`) | yes | no | yes |
+| An attempt from another address than the peer asked about is not counted, whether it connects or fails | yes | no | yes |
 | With no peer named, no connection is counted | **no** | no | yes |
 | Nothing on the host changes: iptables, ufw, Tailscale's settings, containers | yes | no | no |
 
@@ -371,6 +382,11 @@ host.
   `tailscale debug netmap` prints. Tailscale may change its shape in a release;
   the layer then reports `unknown`. Rules that admit peers by node capability
   are reported as `unknown`. Tailscale SSH taking over port 22 is not modelled.
+- **Two things overrule that filter.** A device shared in from another tailnet is
+  quarantined: it cannot start a connection, and the layer says `blocked`. This is
+  read from the same netmap, so not on Tailscale before 1.98. When tailscaled
+  warns that it rejected the filter over tailnet lock, the layer is `unknown`.
+  Both come from Tailscale's source and have been tested with fixtures only.
 - **One address family per run:** IPv4 unless `--from` is an IPv6 address.
 - **UDP gets no connection attempt.** UDP has no handshake, so the best
   verdict for UDP is `open_unconfirmed`.

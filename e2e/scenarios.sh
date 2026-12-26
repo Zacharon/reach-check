@@ -141,7 +141,7 @@ show() { # TITLE COMMAND...
   echo "|---|---|---|---|---|"
 } >>"$summary"
 
-for port in 8080 8081 8082 8084 8085 8087 8088 8090 8091 8092 9000; do
+for port in 8080 8081 8082 8084 8085 8087 8088 8090 8091 8092 8093 9000; do
   [ -z "$(ss -Hltun "sport = :$port")" ] || { echo "port $port is already in use on this runner" >&2; exit 1; }
 done
 
@@ -175,7 +175,7 @@ record "-" 8080 "after those six runs of reachcheck, nothing on the host has cha
 check root 8081 "nothing listens on the port" \
   "blocked 1 listener" "blocked n/a n/a open" refused
 run serve 8081 0.0.0.0
-check root 8081 "after the printed fix: the service is started" \
+check root 8081 "after a service is started there" \
   "reachable 0 -" "open n/a n/a open" connected
 
 serve 8082 127.0.0.1
@@ -211,6 +211,8 @@ echo "    + add to the policy: $rule"
 jq --argjson rule "$rule" '.acls += [$rule]' policy.json | policy 9000 connected
 check root 9000 "after the printed fix: the rule is in the ACL" \
   "reachable 0 -" "open n/a n/a open" connected
+host root 9000 "that rule lets in TCP only: UDP on the same port stays blocked" \
+  "blocked 1 listener" "blocked n/a n/a blocked" --proto udp
 policy 9000 timeout <policy.json
 check root 9000 "the rule is taken out of the ACL again" \
   "blocked 1 tailscale_filter" "open n/a n/a blocked" timeout
@@ -240,10 +242,19 @@ echo
 echo "=== Answers that must not be counted"
 check root 8080 "asked about another peer: a connection from this one proves nothing about it" \
   "blocked 1 tailscale_filter" "open n/a n/a blocked" mismatch --from 100.64.0.77
+check root 9000 "the same when the attempt fails: that proves nothing about another peer either" \
+  "blocked 1 tailscale_filter" "open n/a n/a blocked" error --from 100.64.0.77
 printf '#!/bin/sh\nexec reachcheck host 22 --from %s --json\n' "$LAPTOP_IP" | sudo tee /usr/local/bin/wrong-question >/dev/null
 sudo chmod 755 /usr/local/bin/wrong-question
 check root 8080 "the host answers a different question: thrown away, --dial is not used" \
   "undetermined 2 -" "unknown unknown unknown unknown" not_run --remote-bin wrong-question --dial "$HOST_IP"
+printf '#!/bin/sh\nreachcheck "$@"\nexit 0\n' | sudo tee /usr/local/bin/wrong-exit >/dev/null
+printf '#!/bin/bash\nset -o pipefail\nreachcheck "$@" | sed "s/\\"version\\": .*/\\"version\\": \\"1.0.1\\"/"\n' | sudo tee /usr/local/bin/older-version >/dev/null
+sudo chmod 755 /usr/local/bin/wrong-exit /usr/local/bin/older-version
+check root 9000 "the host reports a block, but the command exits 0: thrown away, --dial is not used" \
+  "undetermined 2 -" "unknown unknown unknown unknown" not_run --remote-bin wrong-exit --dial "$HOST_IP"
+check root 8080 "the host runs an older reachcheck: thrown away" \
+  "undetermined 2 -" "unknown unknown unknown unknown" not_run --remote-bin older-version
 check root 8080 "no reachcheck on the host, address given with --dial" \
   "reachable 0 -" "unknown unknown unknown unknown" connected --remote-bin no-such-program --dial "$HOST_IP"
 check nobody 8080 "the ssh login is refused" \
@@ -273,6 +284,8 @@ run sudo iptables -D DOCKER-USER -i tailscale0 -j DROP
 run sudo ufw deny 8086/tcp
 check root 8086 "Docker publishes the port: ufw's deny rule is bypassed" \
   "reachable 0 -" "open open n/a open" connected
+check root 8086 "the same for an IPv6 peer: Docker's proxy on the host answers, and ufw does stop that" \
+  "undetermined 2 -" "open open unknown open" timeout --from "$LAPTOP_IP6"
 check root 8083 "Docker publishes it on 127.0.0.1 only, with ufw in the path" \
   "blocked 1 listener" "blocked blocked n/a open" timeout
 cp compose.yaml "$tmp/compose.yaml"
@@ -286,17 +299,19 @@ check root 8083 "after the printed fix: published on the Tailscale address, ufw 
 serve 8084 0.0.0.0
 check root 8084 "ufw's default policy denies it" \
   "blocked 1 ufw" "open n/a blocked open" timeout
-command=$(fix 'sudo ufw .*')
+command=$(fix 'sudo ufw allow [a-z0-9. ]+(?= \()')
 check member 8084 "the same block without root: unknown, not guessed" \
   "undetermined 2 -" "open n/a unknown open" timeout
 run bash -c "$command"
 check root 8084 "after the printed fix: a ufw allow rule on tailscale0" \
   "reachable 0 -" "open n/a open open" connected
+host root 8084 "that rule is for the one peer: another stays blocked" \
+  "blocked 1 ufw" "open n/a blocked blocked" --from 100.64.0.77
 serve 8085 0.0.0.0
 run sudo ufw deny 8085/tcp
 check root 8085 "an explicit ufw deny rule" \
   "blocked 1 ufw" "open n/a blocked open" timeout
-run bash -c "$(fix 'sudo ufw insert 1 [a-z0-9 ]+(?= \()')"
+run bash -c "$(fix 'sudo ufw insert 1 [a-z0-9. ]+(?= \()')"
 check root 8085 "after the printed fix: the allow rule comes first" \
   "reachable 0 -" "open n/a open open" connected
 host root 22 "ufw allow OpenSSH: the profile's port is read, and only the ACL is in the way" \
@@ -305,6 +320,15 @@ serve 8092 0.0.0.0
 run sudo ufw limit 8092/tcp
 check root 8092 "a ufw LIMIT rule counts as allow" \
   "reachable 0 -" "open n/a open open" connected
+serve 8093 0.0.0.0
+run sudo ufw deny in on tailscale+ to any port 8093 proto tcp
+run sudo ufw allow 8093/tcp
+check root 8093 "a ufw deny rule on tailscale+, every interface whose name starts that way" \
+  "blocked 1 ufw" "open n/a blocked open" timeout
+run sudo ufw deny from "$LAPTOP_IP6" to any port 8090 proto tcp
+run sudo ufw allow 8090/tcp
+check root 8090 "a ufw deny rule for one IPv6 address, which ufw lists without (v6): not called open" \
+  "undetermined 2 -" "open n/a unknown open" timeout --from "$LAPTOP_IP6"
 show "ufw status verbose" sudo ufw status verbose
 run sudo tailscale set --netfilter-mode=on
 wait_for 20 "Tailscale to put its chains back" sh -c 'sudo iptables -S INPUT | grep -q ts-input'
