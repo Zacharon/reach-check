@@ -109,6 +109,26 @@ func TestRealHostUfwIsNotBlamedWhileTailscaleIsStopped(t *testing.T) {
 	wantState(t, layerNamed(t, buildHostReport(in, ask(9000)), LayerUfw), StateBlocked)
 }
 
+// The fix for an ACL block pointed at Tailscale's admin console even when the
+// node belongs to another control server, whose policy is not kept there.
+func TestRealHostFixNamesTheControlServer(t *testing.T) {
+	in := tsGood(t)
+	in.Prefs = ok(`{"ControlURL":"https://headscale.example.com","ShieldsUp":false,"NetfilterMode":2}`)
+	l := evalFilter(in, ask(9000), hostV4)
+	wantState(t, l, StateBlocked)
+	wantContains(t, l.Fix, "https://headscale.example.com")
+	wantContains(t, l.Fix, `{"action": "accept", "src": ["100.64.0.2"], "dst": ["100.64.0.1:9000"]}`)
+	if strings.Contains(l.Fix, "login.tailscale.com") {
+		t.Errorf("the fix sends the reader to the wrong console: %s", l.Fix)
+	}
+
+	// Tailscale's own control server goes by two names, or none.
+	for _, url := range []string{"", "https://controlplane.tailscale.com", "https://login.tailscale.com"} {
+		in.Prefs = ok(`{"ControlURL":"` + url + `","ShieldsUp":false}`)
+		wantContains(t, evalFilter(in, ask(9000), hostV4).Fix, "Tailscale admin console, Access controls ("+aclConsole+")")
+	}
+}
+
 // After an ACL change, Tailscale 1.100 and later enforce the new filter while
 // debug-packet-filter-matches can still return the old one. The tool read that
 // endpoint, so it could go on calling a port blocked after the very fix it had
