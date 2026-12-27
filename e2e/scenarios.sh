@@ -360,7 +360,8 @@ run sudo systemctl reload docker
 wait_for 10 "live-restore" sh -c "docker info --format '{{.LiveRestoreEnabled}}' | grep -q true"
 echo '{"live-restore": true, "userland-proxy": false}' | sudo tee /etc/docker/daemon.json >/dev/null
 run sudo systemctl restart docker
-nginx=$(docker compose --file compose.yaml config --images | head -1)
+images=$(docker compose --file compose.yaml config --images)
+nginx=${images%%$'\n'*} # not "| head -1": docker exits 255 when head closes the pipe early
 run docker run --detach --name everywhere --publish 8087:80 "$nginx"
 run docker run --detach --name loopback --publish 127.0.0.1:8088:80 "$nginx"
 wait_for 20 "nginx" curl -fsS http://127.0.0.1:8087/
